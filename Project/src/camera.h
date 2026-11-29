@@ -70,6 +70,35 @@ class camera {
         return pixel_samples_scale * pixel_color;
     }
 
+    // --- Hooks used by the reprojection in interactive.cc ----------------------------------
+    // Traces the ray through the CENTER of pixel (i, j) (no jitter, no defocus) and returns
+    // whether it hits something. On a hit `p` is the world position of the first surface,
+    // on a miss `p` is a point very far along the ray (stands for the background direction).
+    // This is the per-pixel "G-buffer" that motion vectors are computed from.
+    bool primary_hit(int i, int j, const hittable& world, point3& p) const {
+        ray r(center, pixel00_loc + i * pixel_delta_u + j * pixel_delta_v - center);
+        hit_record rec;
+        if (world.hit(r, interval(0.001, infinity), rec)) {
+            p = rec.p;
+            return true;
+        }
+        p = center + 1e7 * unit_vector(r.direction());
+        return false;
+    }
+
+    // Projects a world point onto this camera's image. Returns false if the point is behind
+    // the camera, otherwise (px, py) are continuous pixel coordinates in which the center of
+    // pixel (i, j) is exactly (i, j). The result may lie outside the image.
+    bool project(const point3& p, double& px, double& py) const {
+        vec3   d     = p - center;
+        double depth = dot(d, -w);                       // distance along the view direction
+        if (depth <= 1e-9) return false;
+        vec3 rel = center + d * (focus_dist / depth) - pixel00_loc;   // point on image plane
+        px = dot(rel, pixel_delta_u) / pixel_delta_u.length_squared();
+        py = dot(rel, pixel_delta_v) / pixel_delta_v.length_squared();
+        return true;
+    }
+
   private:
     int    image_height;         // Rendered image height
     double pixel_samples_scale;  // Color scale factor for a sum of pixel samples
