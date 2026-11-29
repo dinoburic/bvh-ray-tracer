@@ -1,18 +1,37 @@
 //==============================================================================================
-// INTERACTIVE VIEWER WITH TEMPORAL (PROGRESSIVE) ACCUMULATION - SEQUENTIAL
+// INTERACTIVE VIEWER WITH TEMPORAL (PROGRESSIVE) ACCUMULATION AND REPROJECTION - SEQUENTIAL
 //
 // Instead of rendering all samples per pixel at once, every pass renders ONE sample per pixel
-// and adds it to an accumulation buffer. The window shows the average of all passes so far,
+// and adds it to an accumulation buffer. The window shows the average of all samples so far,
 // so the image appears after the first pass and gets less noisy over time (noise falls as
-// 1/sqrt(N)). When the camera moves, the old samples no longer belong to the pixels, so the
-// buffer is cleared and accumulation starts again.
+// 1/sqrt(N)).
+//
+// REPROJECTION WITH MOTION VECTORS. When the camera moves, the old samples are not thrown away.
+// For every pixel we keep a small "G-buffer": the world position of the first surface that the
+// ray through the pixel center hits. After a camera move, every pixel of the NEW view is traced
+// once (primary ray only), its world position is projected into the OLD view, and the
+// difference between the new and the old pixel position is the pixel's MOTION VECTOR. The old
+// accumulated color is fetched from that old position (bilinear, only from neighbours that saw
+// the same surface, otherwise it is a disocclusion and the pixel starts from zero).
+//
+// FOUR QUADRANTS. The image is split into 4 quadrants and the average motion-vector length is
+// computed for each. If a quadrant moved only a little (<= --keep-motion pixels), its
+// reprojected history is kept, so that part of the image stays converged ("natural image").
+// If it moved more, the reprojected image of that quadrant is still shown, but with the weight
+// of only --move-history samples (default 32), so new samples replace it quickly and errors of
+// the reprojection fade out; with --move-history 0 the quadrant is cleared instead. The passes
+// spend their samples only on the pixels that still need them.
 //
 // Everything runs on ONE thread, like raytracer: the window is serviced between rows of a pass.
 //
-// Usage:  interactive [--width W] [--depth D] [--max-spp N] [--clamp C] [--out DIR] [--no-window]
+// Usage:  interactive [--width W] [--depth D] [--max-spp N] [--clamp C] [--keep-motion PX]
+//                     [--history-cap N] [--move-history N] [--no-reproject]
+//                     [--move-test DEG [--after-spp K]] [--out DIR]
+//                     [--no-window]
 //
 // Controls:  mouse drag / arrow keys  orbit the camera     W / S or scroll  zoom in / out
-//            R  reset view             P  save PNG          ESC or Q  quit
+//            V  show image / motion vectors                R  reset view
+//            P  save PNG                                   ESC or Q  quit
 //
 // --clamp C limits the brightness of every single sample to C (firefly clamping). Rare, very
 // bright samples (e.g. a ray that scatters in the fog and then hits the small light) otherwise
@@ -21,6 +40,8 @@
 //
 // With --no-window the program accumulates up to --max-spp at the starting view, prints how
 // long it took to reach 1, 10, 50, 100, 250, ... samples per pixel, saves a PNG and exits.
+// With --move-test DEG it then also orbits the camera by DEG degrees, reprojects, prints the
+// motion of each quadrant and saves the reprojected image and the motion-vector image.
 //==============================================================================================
 
 #include "rtweekend.h"
@@ -45,24 +66,45 @@
 //----------------------------------------------------------------------------------------------
 
 struct settings {
-    int         width   = 400;    // image width = height (the scene is square)
-    int         depth   = 20;     // max ray bounces
-    int         max_spp = 1000;   // stop accumulating after this many samples per pixel
-    double      clamp   = 0;      // max brightness of one sample, 0 = no clamping
-    std::string out_dir = "output";
-    bool        window  = true;
+    int         width       = 400;    // image width = height (the scene is square)
+    int         depth       = 20;     // max ray bounces
+    int         max_spp     = 1000;   // stop accumulating after this many samples per pixel
+    double      clamp       = 0;      // max brightness of one sample, 0 = no clamping
+    bool        reproject   = true;   // false = clear the whole buffer on every camera move
+    double      keep_motion = 3.0;    // a quadrant keeps its history if it moved <= this (px)
+    double      history_cap = 0;      // max samples kept from the history, 0 = all of them
+    double      move_history = 32;    // samples kept in a quadrant that moved more, 0 = clear it
+    double      move_test   = 0;      // --no-window: orbit by this many degrees and reproject
+    int         after_spp   = 0;      // --move-test: samples added after the move
+    int         seed        = 0;      // seed for the samples (the scene is built before it), 0 = default
+    std::string out_dir     = "output";
+    bool        window      = true;
 };
 
 static void print_usage() {
     std::clog <<
         "Usage: interactive [options]\n"
-        "  --width W     image width/height in pixels (default 400)\n"
-        "  --depth D     max ray depth (default 20)\n"
-        "  --max-spp N   stop accumulating at N samples per pixel (default 1000)\n"
-        "  --clamp C     limit the brightness of each sample to C, removes bright dots\n"
-        "                (fireflies) but darkens slightly; try 3 (default 0 = off)\n"
-        "  --out DIR     folder for saved PNG images (default output)\n"
-        "  --no-window   accumulate at the starting view, print timings, save PNG, exit\n";
+        "  --width W         image width/height in pixels (default 400)\n"
+        "  --depth D         max ray depth (default 20)\n"
+        "  --max-spp N       stop accumulating at N samples per pixel (default 1000)\n"
+        "  --clamp C         limit the brightness of each sample to C, removes bright dots\n"
+        "                    (fireflies) but darkens slightly; try 3 (default 0 = off)\n"
+        "  --keep-motion PX  a quadrant whose average motion vector is at most PX pixels\n"
+        "                    keeps its accumulated history after a camera move (default 3)\n"
+        "  --history-cap N   keep at most N samples of history per pixel, so old samples are\n"
+        "                    replaced faster (default 0 = keep all)\n"
+        "  --move-history N  a quadrant that moved more than --keep-motion keeps its\n"
+        "                    reprojected image with the weight of only N samples, so new\n"
+        "                    samples replace it quickly (default 32, 0 = clear the quadrant)\n"
+        "  --no-reproject    clear the whole buffer on every camera move (old behaviour)\n"
+        "  --move-test DEG   with --no-window: after accumulating, orbit by DEG degrees,\n"
+        "                    reproject, print motion per quadrant and save the images\n"
+        "  --after-spp K     with --move-test: then add K more samples to every pixel and\n"
+        "                    save the image after 1, 2, 4, 8, ... and K of them\n"
+        "  --seed N          random seed for the samples; the scene stays the same (default:\n"
+        "                    the standard std::rand sequence)\n"
+        "  --out DIR         folder for saved PNG images (default output)\n"
+        "  --no-window       accumulate at the starting view, print timings, save PNG, exit\n";
 }
 
 static bool parse_args(int argc, char** argv, settings& s) {
@@ -73,19 +115,32 @@ static bool parse_args(int argc, char** argv, settings& s) {
             target = std::atoi(argv[++a]);
             return true;
         };
+        auto next_double = [&](double& target) {
+            if (a + 1 >= argc) return false;
+            target = std::atof(argv[++a]);
+            return true;
+        };
 
         bool ok = true;
-        if      (arg == "--width")     ok = next_int(s.width);
-        else if (arg == "--depth")     ok = next_int(s.depth);
-        else if (arg == "--max-spp")   ok = next_int(s.max_spp);
-        else if (arg == "--no-window") s.window = false;
-        else if (arg == "--clamp" && a + 1 < argc) s.clamp = std::atof(argv[++a]);
+        if      (arg == "--width")        ok = next_int(s.width);
+        else if (arg == "--depth")        ok = next_int(s.depth);
+        else if (arg == "--max-spp")      ok = next_int(s.max_spp);
+        else if (arg == "--clamp")        ok = next_double(s.clamp);
+        else if (arg == "--keep-motion")  ok = next_double(s.keep_motion);
+        else if (arg == "--history-cap")  ok = next_double(s.history_cap);
+        else if (arg == "--move-history") ok = next_double(s.move_history);
+        else if (arg == "--move-test")    ok = next_double(s.move_test);
+        else if (arg == "--after-spp")    ok = next_int(s.after_spp);
+        else if (arg == "--seed")         ok = next_int(s.seed);
+        else if (arg == "--no-reproject") s.reproject = false;
+        else if (arg == "--no-window")    s.window = false;
         else if (arg == "--out" && a + 1 < argc) s.out_dir = argv[++a];
         else ok = false;
 
         if (!ok) return false;
     }
-    return s.width > 0 && s.depth > 0 && s.max_spp > 0 && s.clamp >= 0;
+    return s.width > 0 && s.depth > 0 && s.max_spp > 0 && s.clamp >= 0 &&
+           s.keep_motion >= 0 && s.history_cap >= 0 && s.move_history >= 0 && s.after_spp >= 0;
 }
 
 
@@ -138,6 +193,233 @@ static color clamp_sample(color c, double limit) {
 
 
 //----------------------------------------------------------------------------------------------
+// Accumulation buffer with per-pixel sample counts, G-buffer and reprojection
+//----------------------------------------------------------------------------------------------
+
+// Two G-buffer positions belong to the same surface if they are closer than this fraction of
+// their distance from the camera (about 10 pixel footprints at 400x400, 40 degrees FOV).
+static const double same_surface_tolerance = 0.015;
+
+struct quadrant_stats {
+    double mean_motion = 0;   // average motion-vector length in pixels (surface pixels only)
+    int    pixels      = 0;   // surface pixels whose motion vector is defined (in front of camera)
+    int    reused      = 0;   // of those, pixels that found history at their old position
+    bool   kept        = false;
+};
+
+struct accumulator {
+    int width = 0, height = 0;
+
+    std::vector<color>  sum;     // sum of all samples of a pixel
+    std::vector<double> count;   // number of samples in `sum` (fractional after reprojection)
+    std::vector<point3> gpos;    // G-buffer: world position seen through the pixel center
+    std::vector<char>   ghit;    // G-buffer: 1 = surface, 0 = background
+
+    std::vector<double>        motion_x, motion_y;   // last motion vectors (new - old pixel)
+    std::vector<char>          has_history;          // pixel got history in the last reprojection
+    quadrant_stats             quadrants[4];
+
+    void init(int w, int h) {
+        width = w; height = h;
+        int n = w * h;
+        sum.assign(n, color(0,0,0));
+        count.assign(n, 0);
+        gpos.assign(n, point3());
+        ghit.assign(n, 0);
+        motion_x.assign(n, 0);
+        motion_y.assign(n, 0);
+        has_history.assign(n, 0);
+    }
+
+    // 0 = top left, 1 = top right, 2 = bottom left, 3 = bottom right
+    int quadrant(int i, int j) const {
+        return (j >= height / 2 ? 2 : 0) + (i >= width / 2 ? 1 : 0);
+    }
+
+    void clear() {
+        std::fill(sum.begin(), sum.end(), color(0,0,0));
+        std::fill(count.begin(), count.end(), 0.0);
+    }
+
+    void fill_gbuffer(const camera& cam, const hittable& world) {
+        for (int j = 0; j < height; j++)
+            for (int i = 0; i < width; i++) {
+                int k = j * width + i;
+                ghit[k] = cam.primary_hit(i, j, world, gpos[k]) ? 1 : 0;
+            }
+    }
+
+    // The camera moved from old_cam to new_cam: carries the accumulated colors over to the new
+    // view where possible (see the comment at the top of the file).
+    void reproject(const camera& old_cam, const camera& new_cam, const hittable& world,
+                   double keep_motion, double history_cap, double move_history) {
+        const int n = width * height;
+
+        // 1) G-buffer of the new view.
+        std::vector<point3> new_pos(n);
+        std::vector<char>   new_hit(n);
+        for (int j = 0; j < height; j++)
+            for (int i = 0; i < width; i++) {
+                int k = j * width + i;
+                new_hit[k] = new_cam.primary_hit(i, j, world, new_pos[k]) ? 1 : 0;
+            }
+
+        // 2) Motion vectors and the history found at the old position of every pixel.
+        std::vector<color>  hist_avg(n, color(0,0,0));
+        std::vector<double> hist_count(n, 0);
+        double motion_sum[4] = {0, 0, 0, 0};
+        for (auto& q : quadrants) q = quadrant_stats();
+
+        point3 eye = new_cam.lookfrom;
+        for (int j = 0; j < height; j++) {
+            for (int i = 0; i < width; i++) {
+                int k = j * width + i;
+                int q = quadrant(i, j);
+                motion_x[k] = motion_y[k] = 0;
+                has_history[k] = 0;
+
+                double px, py;
+                if (!old_cam.project(new_pos[k], px, py)) continue;   // was behind the camera
+
+                motion_x[k] = i - px;
+                motion_y[k] = j - py;
+
+                // Only surfaces count for the quadrant decision: the background is one constant
+                // color, so its history is always right, no matter how far it moved.
+                if (new_hit[k]) {
+                    motion_sum[q] += std::sqrt(motion_x[k] * motion_x[k] +
+                                               motion_y[k] * motion_y[k]);
+                    quadrants[q].pixels++;
+                }
+
+                // Bilinear fetch of the old average, using only neighbours that saw the same
+                // surface (or the background, if this pixel sees the background).
+                double tolerance = same_surface_tolerance * (new_pos[k] - eye).length();
+                int    x0 = int(std::floor(px)), y0 = int(std::floor(py));
+                double fx = px - x0, fy = py - y0;
+                double weight_sum = 0, count_sum = 0;
+                color  color_sum(0,0,0);
+
+                for (int t = 0; t < 4; t++) {
+                    int x = x0 + (t & 1), y = y0 + (t >> 1);
+                    if (x < 0 || y < 0 || x >= width || y >= height) continue;
+                    int o = y * width + x;
+                    if (count[o] <= 0 || ghit[o] != new_hit[k]) continue;
+                    if (new_hit[k] && (gpos[o] - new_pos[k]).length() > tolerance) continue;
+
+                    double wgt = ((t & 1) ? fx : 1 - fx) * ((t >> 1) ? fy : 1 - fy);
+                    weight_sum += wgt;
+                    color_sum  += wgt * (sum[o] / count[o]);
+                    count_sum  += wgt * count[o];
+                }
+
+                if (weight_sum > 1e-3) {
+                    hist_avg[k]    = color_sum / weight_sum;
+                    hist_count[k]  = count_sum / weight_sum;
+                    has_history[k] = 1;
+                    if (new_hit[k]) quadrants[q].reused++;
+                }
+            }
+        }
+
+        // 3) Decide per quadrant: small motion keeps the history, large motion clears it.
+        for (int q = 0; q < 4; q++) {
+            auto& qs = quadrants[q];
+            qs.mean_motion = qs.pixels > 0 ? motion_sum[q] / qs.pixels : 0;   // only background
+            qs.kept = qs.mean_motion <= keep_motion;
+        }
+
+        // 4) Write the new buffer.
+        for (int j = 0; j < height; j++)
+            for (int i = 0; i < width; i++) {
+                int k = j * width + i;
+                bool   kept = quadrants[quadrant(i, j)].kept;
+                double c    = hist_count[k];
+                if (kept && history_cap > 0) c = std::min(c, history_cap);
+                if (!kept)                   c = std::min(c, move_history);
+                if (has_history[k] && c > 0) {
+                    sum[k]   = hist_avg[k] * c;
+                    count[k] = c;
+                } else {
+                    sum[k]   = color(0,0,0);
+                    count[k] = 0;
+                }
+            }
+
+        gpos.swap(new_pos);
+        ghit.swap(new_hit);
+    }
+
+    int quadrants_kept() const {
+        int kept = 0;
+        for (const auto& q : quadrants) kept += q.kept ? 1 : 0;
+        return kept;
+    }
+
+    // Smallest number of samples of any pixel = how far the whole image has converged.
+    int min_samples() const {
+        return int(*std::min_element(count.begin(), count.end()));
+    }
+
+    void pixel_to_bytes(int k, unsigned char* out) const {
+        color_to_bytes(count[k] > 0 ? sum[k] / count[k] : color(0,0,0), out);
+    }
+
+    void to_bytes(std::vector<unsigned char>& rgb) const {
+        for (int k = 0; k < width * height; k++) pixel_to_bytes(k, &rgb[k * 3]);
+    }
+
+    // Motion-vector image of the last reprojection: red = horizontal, green = vertical motion
+    // (0.5 = none), brightness scaled to the largest motion. Pixels that found no history
+    // (disocclusion / came from outside the old image) are black, quadrants that moved too much are dimmed,
+    // and the quadrant borders are drawn in white.
+    void motion_to_bytes(std::vector<unsigned char>& rgb) const {
+        double max_len = 1e-9;
+        for (int k = 0; k < width * height; k++)
+            max_len = std::max(max_len, std::sqrt(motion_x[k] * motion_x[k] +
+                                                  motion_y[k] * motion_y[k]));
+
+        for (int j = 0; j < height; j++)
+            for (int i = 0; i < width; i++) {
+                int k = j * width + i;
+                unsigned char* out = &rgb[k * 3];
+                if (i == width / 2 || j == height / 2) {
+                    out[0] = out[1] = out[2] = 255;
+                    continue;
+                }
+                if (!has_history[k]) {
+                    out[0] = out[1] = out[2] = 0;
+                    continue;
+                }
+                double dim = quadrants[quadrant(i, j)].kept ? 1.0 : 0.35;
+                auto enc = [&](double m) {
+                    double v = 0.5 + 0.5 * m / max_len;
+                    return static_cast<unsigned char>(255 * dim * std::max(0.0, std::min(1.0, v)));
+                };
+                out[0] = enc(motion_x[k]);
+                out[1] = enc(motion_y[k]);
+                out[2] = static_cast<unsigned char>(255 * dim * 0.5);
+            }
+    }
+
+    void print_quadrants(std::ostream& os) const {
+        static const char* names[4] = {"top left    ", "top right   ",
+                                       "bottom left ", "bottom right"};
+        for (int q = 0; q < 4; q++) {
+            const auto& qs = quadrants[q];
+            char line[160];
+            std::snprintf(line, sizeof(line),
+                          "  %s  mean motion %7.2f px   history found %5.1f %%   -> %s\n",
+                          names[q], qs.mean_motion,
+                          qs.pixels > 0 ? 100.0 * qs.reused / qs.pixels : 0.0,
+                          qs.kept ? "KEPT" : "moved (weak history)");
+            os << line;
+        }
+    }
+};
+
+
+//----------------------------------------------------------------------------------------------
 // Main
 //----------------------------------------------------------------------------------------------
 
@@ -150,6 +432,7 @@ int main(int argc, char** argv) {
 
     std::clog << "Building scene and BVH...\n";
     hittable_list world = final_scene_world();
+    if (s.seed != 0) std::srand(unsigned(s.seed));   // after the scene: same boxes, other noise
 
     camera cam;
     cam.aspect_ratio      = 1.0;
@@ -170,15 +453,21 @@ int main(int argc, char** argv) {
     const int width  = s.width;
     const int height = cam.height();
 
-    std::vector<color>         accum(width * height, color(0,0,0));   // sum of all samples
-    std::vector<unsigned char> rgb(width * height * 3, 0);            // displayed average
-    int    samples      = 0;       // finished passes = samples per pixel
+    accumulator acc;
+    acc.init(width, height);
+    if (s.reproject) acc.fill_gbuffer(cam, world);
+
+    std::vector<unsigned char> rgb(width * height * 3, 0);      // displayed average
+    std::vector<unsigned char> motion_rgb(width * height * 3, 0);
+    int    samples      = 0;       // samples per pixel of the least converged pixel
+    int    next_row     = 0;       // where the current pass continues
     bool   camera_moved = false;
     bool   save_request = false;
+    bool   show_motion  = false;
     int    saved_count  = 0;
     double done_seconds = 0;       // time it took to reach max_spp
 
-    // Time since the last reset, and the sample counts at which it is reported.
+    // Time since the last full reset, and the sample counts at which it is reported.
     auto since_reset = std::chrono::steady_clock::now();
     const int milestones[] = {1, 10, 50, 100, 250, 500, 1000, 2000, 5000, 10000};
     size_t next_milestone = 0;
@@ -188,23 +477,44 @@ int main(int argc, char** argv) {
         return d.count();
     };
 
-    auto reset_accumulation = [&]() {
-        std::fill(accum.begin(), accum.end(), color(0,0,0));
-        samples        = 0;
+    auto restart_timing = [&]() {
         done_seconds   = 0;
         next_milestone = 0;
         since_reset    = std::chrono::steady_clock::now();
     };
 
-    auto save_png = [&]() {
+    auto save_image = [&](const std::vector<unsigned char>& image, const char* prefix) {
         make_dirs(s.out_dir);
-        char name[96];
-        std::snprintf(name, sizeof(name), "/accumulated_%dspp_%02d.png", samples, saved_count++);
+        char name[128];
+        std::snprintf(name, sizeof(name), "/%s_%dspp_%02d.png", prefix, samples, saved_count++);
         std::string path = s.out_dir + name;
-        if (stbi_write_png(path.c_str(), width, height, 3, rgb.data(), width * 3))
+        if (stbi_write_png(path.c_str(), width, height, 3, image.data(), width * 3))
             std::clog << "Saved " << path << "\n";
         else
             std::cerr << "ERROR: could not write " << path << "\n";
+    };
+
+    // Applies the orbit to the camera and carries the accumulated image over (or clears it).
+    auto apply_camera_move = [&]() {
+        camera old_cam = cam;
+        cam.lookfrom = orbit.position();
+        cam.lookat   = orbit.target;
+        cam.prepare();
+
+        if (s.reproject) {
+            acc.reproject(old_cam, cam, world, s.keep_motion, s.history_cap, s.move_history);
+            acc.motion_to_bytes(motion_rgb);
+        } else {
+            acc.clear();
+        }
+        acc.to_bytes(rgb);
+        samples = acc.min_samples();
+
+        // No quadrant kept its full history: the timing starts again, like before.
+        if (!s.reproject || acc.quadrants_kept() == 0) {
+            next_row = 0;
+            restart_timing();
+        }
     };
 
     gl_display view;
@@ -215,6 +525,7 @@ int main(int argc, char** argv) {
                 case GLFW_KEY_ESCAPE:
                 case GLFW_KEY_Q:     view.request_close();    return;
                 case GLFW_KEY_P:     save_request = true;     return;
+                case GLFW_KEY_V:     show_motion = !show_motion; return;
                 case GLFW_KEY_LEFT:  orbit.rotate(-step, 0);  break;
                 case GLFW_KEY_RIGHT: orbit.rotate(+step, 0);  break;
                 case GLFW_KEY_UP:    orbit.rotate(0, +step);  break;
@@ -244,20 +555,31 @@ int main(int argc, char** argv) {
     std::clog << width << "x" << height << ", depth " << s.depth << ", 1 thread, up to "
               << s.max_spp << " spp";
     if (s.clamp > 0) std::clog << ", clamp " << s.clamp;
+    if (s.reproject) {
+        std::clog << ", reprojection (keep quadrant if motion <= " << s.keep_motion << " px";
+        if (s.history_cap > 0) std::clog << ", history cap " << s.history_cap;
+        std::clog << ", otherwise " << s.move_history << " samples";
+        std::clog << ")";
+    } else {
+        std::clog << ", no reprojection";
+    }
     std::clog << "\n";
     if (s.window)
-        std::clog << "Mouse drag / arrows: orbit   W/S or scroll: zoom   "
+        std::clog << "Mouse drag / arrows: orbit   W/S or scroll: zoom   V: motion vectors   "
                      "R: reset   P: save PNG   ESC: quit\n";
 
     // Updates the window title and redraws the current image.
     auto refresh_window = [&]() {
         bool done = samples >= s.max_spp;
-        char title[160];
-        std::snprintf(title, sizeof(title), "Accumulated %d spp  (%.1f s)%s%s", samples,
+        char title[200];
+        std::snprintf(title, sizeof(title), "%s%d spp  (%.1f s)%s%s%s",
+                      show_motion ? "[motion vectors]  " : "", samples,
                       done ? done_seconds : seconds_since_reset(),
+                      s.reproject ? (std::string("  kept ") +
+                                     std::to_string(acc.quadrants_kept()) + "/4").c_str() : "",
                       s.clamp > 0 ? "  [clamp]" : "", done ? "  [done]" : "");
         view.set_title(title);
-        view.show(rgb.data());
+        view.show(show_motion ? motion_rgb.data() : rgb.data());
     };
 
     since_reset = std::chrono::steady_clock::now();   // don't count scene building / window setup
@@ -271,47 +593,48 @@ int main(int argc, char** argv) {
 
         if (camera_moved) {
             camera_moved = false;
-            cam.lookfrom = orbit.position();
-            cam.lookat   = orbit.target;
-            cam.prepare();
-            reset_accumulation();
+            apply_camera_move();
         }
 
         if (save_request) {
             save_request = false;
-            save_png();
+            save_image(show_motion ? motion_rgb : rgb, show_motion ? "motion" : "accumulated");
         }
 
         if (samples < s.max_spp) {
-            // One pass: add one new sample to every pixel, row by row, and update the
-            // displayed average. After every few rows the window is serviced, so it stays
-            // responsive even though there is only one thread. If the camera moves in the
-            // middle of a pass, the pass is abandoned (the buffer is reset anyway).
-            const int    n   = samples + 1;
-            const double inv = 1.0 / n;
-            bool aborted = false;
+            // One pass adds one new sample to every pixel that has fewer than max_spp, row by
+            // row, and updates the displayed average. After every few rows the window is
+            // serviced, so it stays responsive even though there is only one thread. If the
+            // camera moves in the middle of a pass, the buffer is reprojected and the pass
+            // simply continues at the same row (the counts are kept per pixel).
+            bool interrupted = false;
 
-            for (int j = 0; j < height; j++) {
+            while (next_row < height) {
+                int j = next_row++;
                 for (int i = 0; i < width; i++) {
-                    int idx = j * width + i;
-                    accum[idx] += clamp_sample(cam.sample_pixel(i, j, world), s.clamp);
-                    color_to_bytes(accum[idx] * inv, &rgb[idx * 3]);
+                    int k = j * width + i;
+                    if (acc.count[k] >= s.max_spp) continue;
+                    acc.sum[k]   += clamp_sample(cam.sample_pixel(i, j, world), s.clamp);
+                    acc.count[k] += 1;
+                    acc.pixel_to_bytes(k, &rgb[k * 3]);
                 }
 
                 if (s.window && (j % 16 == 15)) {
                     glfwPollEvents();
-                    if (camera_moved || view.should_close()) { aborted = true; break; }
+                    if (camera_moved || view.should_close()) { interrupted = true; break; }
                     refresh_window();
                 }
             }
-            if (aborted) continue;
+            if (interrupted) continue;
 
-            samples = n;
-            if (samples == s.max_spp) done_seconds = seconds_since_reset();
+            next_row = 0;
+            samples  = acc.min_samples();
+            if (samples >= s.max_spp && done_seconds == 0) done_seconds = seconds_since_reset();
 
-            if (next_milestone < sizeof(milestones) / sizeof(milestones[0]) &&
-                samples == milestones[next_milestone]) {
-                std::clog << "  " << samples << " spp after " << seconds_since_reset() << " s\n";
+            while (next_milestone < sizeof(milestones) / sizeof(milestones[0]) &&
+                   samples >= milestones[next_milestone]) {
+                if (samples == milestones[next_milestone])
+                    std::clog << "  " << samples << " spp after " << seconds_since_reset() << " s\n";
                 next_milestone++;
             }
         }
@@ -320,7 +643,40 @@ int main(int argc, char** argv) {
             refresh_window();
         } else if (samples >= s.max_spp) {
             std::clog << "Reached " << samples << " spp in " << done_seconds << " s\n";
-            save_png();
+            save_image(rgb, "accumulated");
+
+            if (s.move_test != 0) {
+                orbit.rotate(degrees_to_radians(s.move_test), 0);
+                auto t0 = std::chrono::steady_clock::now();
+                apply_camera_move();
+                std::chrono::duration<double> dt = std::chrono::steady_clock::now() - t0;
+
+                std::clog << "Orbited by " << s.move_test << " degrees, "
+                          << (s.reproject ? "reprojection" : "clear") << " took "
+                          << dt.count() * 1000 << " ms\n";
+                if (s.reproject) {
+                    acc.print_quadrants(std::clog);
+                    save_image(rgb, "reprojected");
+                    save_image(motion_rgb, "motion");
+                }
+
+                // Convergence after the move: every pass adds one sample to EVERY pixel (also
+                // to pixels that already had max_spp), so all variants get the same new work.
+                for (int pass = 1; pass <= s.after_spp; pass++) {
+                    for (int j = 0; j < height; j++)
+                        for (int i = 0; i < width; i++) {
+                            int k = j * width + i;
+                            acc.sum[k]   += clamp_sample(cam.sample_pixel(i, j, world), s.clamp);
+                            acc.count[k] += 1;
+                        }
+                    if ((pass & (pass - 1)) == 0 || pass == s.after_spp) {
+                        acc.to_bytes(rgb);
+                        char prefix[64];
+                        std::snprintf(prefix, sizeof(prefix), "after%04d", pass);
+                        save_image(rgb, prefix);
+                    }
+                }
+            }
             break;
         }
     }

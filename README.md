@@ -183,7 +183,7 @@ Savjeti:
 
 ## Interaktivni pregled s vremenskom akumulacijom (GLFW)
 
-Program `interactive` prikazuje finalnu scenu u prozoru u kojem se kamera pomjera mišem ili tastaturom. Koristi **vremensku (progresivnu) akumulaciju** (temporal accumulation): svaki prolaz renderuje samo **1 uzorak po pikselu** i dodaje ga u bafer. Prozor prikazuje prosjek svih dosadašnjih prolaza, pa se slika pojavi nakon prvog prolaza i postepeno postaje čistija (šum opada kao 1/√N). Kad se kamera pomjeri, stari uzorci više ne odgovaraju pikselima, pa se bafer briše i akumulacija kreće ispočetka.
+Program `interactive` prikazuje finalnu scenu u prozoru u kojem se kamera pomjera mišem ili tastaturom. Koristi **vremensku (progresivnu) akumulaciju** (temporal accumulation): svaki prolaz renderuje samo **1 uzorak po pikselu** i dodaje ga u bafer. Prozor prikazuje prosjek svih dosadašnjih prolaza, pa se slika pojavi nakon prvog prolaza i postepeno postaje čistija (šum opada kao 1/√N). Kad se kamera pomjeri, bafer se **ne briše cijeli**: stara slika se reprojektuje pomoću **motion vektora** (vidi ispod), a briše se samo onaj dio slike koji se previše pomjerio.
 
 Program je **sekvencijalan**: sve radi na jednoj niti, kao `raytracer`, i koristi isti generator slučajnih brojeva (`std::rand()`), pa je scena ista kao na slikama iz izvještaja. Prozor se osvježava između redova slike, pa reaguje i dok traje prolaz.
 
@@ -201,11 +201,12 @@ build\Release\interactive.exe
 |---|---|
 | prevlačenje mišem / strelice | kamera kruži oko scene |
 | `W` / `S` ili scroll | primicanje / udaljavanje |
+| `V` | prebacivanje između slike i prikaza motion vektora zadnjeg pomjeranja |
 | `R` | povratak na početni pogled |
 | `P` | snimi trenutnu sliku u `output/accumulated_<spp>spp_XX.png` |
 | `ESC` ili `Q` | izlaz |
 
-U naslovu prozora piše koliko je uzoraka akumulirano i koliko je vremena prošlo od zadnjeg pomjeranja kamere. Kad se dostigne `--max-spp`, renderovanje stane i program čeka sljedeći pokret.
+U naslovu prozora piše koliko uzoraka ima najmanje konvergiran piksel, koliko je vremena prošlo od zadnjeg potpunog brisanja i koliko kvadranata (od 4) je zadržalo historiju pri zadnjem pomjeranju. Kad se dostigne `--max-spp`, renderovanje stane i program čeka sljedeći pokret.
 
 | Opcija | Značenje | Podrazumijevano |
 |---|---|---|
@@ -213,8 +214,38 @@ U naslovu prozora piše koliko je uzoraka akumulirano i koliko je vremena prošl
 | `--depth D` | maksimalna dubina zrake | 20 |
 | `--max-spp N` | zaustavi akumulaciju na N uzoraka | 1000 |
 | `--clamp C` | ograniči svjetlinu svakog uzorka na C (vidi ispod) | 0 (isključeno) |
+| `--keep-motion PX` | kvadrant čiji je prosječni motion vektor najviše PX piksela zadržava historiju | 3 |
+| `--move-history N` | kvadrant koji se pomjerio više od praga zadrži reprojektovanu sliku s težinom samo N uzoraka, pa je novi uzorci postepeno zamijene (0 = obriši kvadrant) | 32 |
+| `--history-cap N` | iz historije zadrži najviše N uzoraka po pikselu, pa novi uzorci brže zamijene stare | 0 (sve) |
+| `--no-reproject` | briši cijeli bafer pri svakom pomjeranju (staro ponašanje, za poređenje) | — |
+| `--move-test DEG` | uz `--no-window`: nakon akumulacije okreni kameru za DEG stepeni, reprojektuj, ispiši pomak po kvadrantima i snimi slike | — |
 | `--out DIR` | folder za snimljene slike | `output` |
 | `--no-window` | bez prozora: akumulira do `--max-spp` s početnog pogleda, ispiše vremena, snimi PNG i izađe | — |
+
+### Reprojekcija pomoću motion vektora i odluka po kvadrantima
+
+Za svaki piksel se pamti mali **G-buffer**: pozicija u svijetu prve površine koju pogodi zraka kroz centar piksela. Kad se kamera pomjeri:
+
+1. Za svaki piksel **novog** pogleda ispali se jedna primarna zraka (bez odbijanja) i dobije pozicija P.
+2. P se projektuje u **stari** pogled. Razlika nove i stare pozicije piksela je **motion vektor** tog piksela.
+3. Stara akumulirana boja i broj uzoraka uzimaju se bilinearno sa stare pozicije, ali samo od susjeda koji su vidjeli istu površinu (G-buffer pozicije bliže od 1,5 % udaljenosti od kamere). Ako takvog susjeda nema, to je **disokluzija** (površina ranije nije bila vidljiva) ili je piksel došao izvan stare slike, pa kreće od nule.
+4. Slika se dijeli na **4 kvadranta**. Za svaki se računa prosječna dužina motion vektora (samo pikseli koji vide površinu: pozadina je jednobojna, pa je njena historija uvijek tačna). Ako je pomak mali (≤ `--keep-motion`), kvadrant **zadržava** reprojektovanu sliku. Ako je veći, kvadrant se **ne briše**, nego zadrži reprojektovanu sliku s težinom samo 32 uzorka (`--move-history`), pa je novi uzorci postepeno zamijene i greške reprojekcije nestanu. Vrijednost 32 je izabrana mjerenjem: težina 8 je u prvim uzorcima davala veću grešku, a puna historija nakon 512 uzoraka ostavlja veću grešku od brisanja (vidi izvještaj za Checkpoint 4). Od nule kreću samo pikseli bez historije (crni rubovi). Sljedeći prolazi troše uzorke samo na piksele koji ih još trebaju (piksel s `--max-spp` uzoraka se preskače).
+
+Reprojekcija je za 400×400 oko 21–31 ms na Apple M5 (160 000 primarnih zraka), dok je jedan prolaz s dubinom 20 oko 130 ms. Mjerenje s `--move-test` nakon 100 spp:
+
+| okret kamere | gore lijevo | gore desno | dolje lijevo | dolje desno |
+|---|---|---|---|---|
+| 0,5° | 1,34 px | 1,92 px | 0,99 px | 1,28 px |
+| 1° | 2,68 px | 3,85 px | 1,99 px | 2,57 px |
+| 3° | 8,16 px | 11,64 px | 5,86 px | 7,82 px |
+
+Historija se pronađe za 98–100 % piksela pri okretu od 1°, a za 92–100 % pri okretu od 3°. S pragom od 3 px okret od 1° samo gornjem desnom kvadrantu spusti težinu na 32 uzorka, a ostala tri zadržavaju svojih 100 spp. Prevlačenje mišem okreće kameru za 0,3° po pikselu pomjeraja miša, pa samo vrlo polagano prevlačenje ostaje ispod praga. Zato se kvadrant koji je prešao prag ne briše: u prvoj verziji, koja je takve kvadrante brisala, pri običnom pomjeranju kamere čitava slika se renderovala ispočetka.
+
+```
+./build/Release/interactive --no-window --max-spp 100 --move-test 1
+```
+
+Reprojekcija je tačna za difuzne površine. Kod metala i stakla boja zavisi od smjera gledanja, pa zadržana historija tu nije sasvim tačna. Zato postoji `--history-cap` koji ograniči koliko starih uzoraka ostaje.
 
 **Clamp (ograničavanje svijetlih uzoraka):** rijetki, vrlo svijetli uzorci (npr. zraka koja se rasprši u magli i zatim pogodi malo svjetlo) prave svijetle tačkice koje se dugo ne usrednje. `--clamp C` svaki uzorak čija je najveća komponenta boje veća od C proporcionalno umanji na C. Šum se smanji, ali se gubi dio svjetlosti, pa je slika tamnija. Mjerenje na 300×300 i 300 spp (urađeno dok je scena još imala veliku sferu magle):
 
