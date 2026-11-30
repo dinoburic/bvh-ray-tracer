@@ -7,6 +7,8 @@
 #include "hittable.h"
 #include "material.h"
 
+#include <vector>
+
 
 class camera {
   public:
@@ -24,32 +26,49 @@ class camera {
     double defocus_angle = 0;  // Variation angle of rays through each pixel
     double focus_dist = 10;    // Distance from camera lookfrom point to plane of perfect focus
 
+    // Sequential render of the whole image, written as PPM to standard output. Used by the
+    // small scenes; raytracer's main() uses render_image() from parallel_render.h instead.
     void render(const hittable& world) {
         initialize();
 
-		// Write the PPM image header to standard output
         std::cout << "P3\n" << image_width << ' ' << image_height << "\n255\n";
 
-		// Loop over each pixel in the image, generating rays and accumulating color samples
+        std::vector<color> row(image_width);
         for (int j = 0; j < image_height; j++) {
-
-			// Print progress to standard error
-			// Use clog to write to standard error, so that the progress output does not interfere with the image data being 
-            // written to standard output
             std::clog << "\rScanlines remaining: " << (image_height - j) << ' ' << std::flush;
-
-            for (int i = 0; i < image_width; i++) {
-                color pixel_color(0,0,0);
-                for (int sample = 0; sample < samples_per_pixel; sample++) {
-                    ray r = get_ray(i, j);
-                    pixel_color += ray_color(r, max_depth, world);
-                }
-                write_color(std::cout, pixel_samples_scale * pixel_color);
-            }
+            render_row(j, world, row.data());
+            for (int i = 0; i < image_width; i++)
+                write_color(std::cout, row[i]);
         }
 
         std::clog << "\rDone.                 \n";
     }
+
+    // --- Hooks for parallel rendering (parallel_render.h) -----------------------------------
+    // Renders row j of the image: the averaged linear color of every pixel of the row is
+    // written to out[0 .. image_width-1]. prepare() must have been called before.
+    //
+    // Before the row, the random generator of the calling thread is restarted from a seed that
+    // depends only on (seed, j). A row therefore gets the same random numbers no matter which
+    // thread renders it and in which order, so a parallel render gives EXACTLY the same image
+    // as the sequential one (useful to check that the parallel code is correct).
+    //
+    // Const and touches nothing shared, so any number of threads can call it at once for
+    // different rows.
+    void render_row(int j, const hittable& world, color* out, unsigned seed = 0) const {
+        rtw_seed(row_seed(seed, j));
+        for (int i = 0; i < image_width; i++) {
+            color pixel_color(0,0,0);
+            for (int sample = 0; sample < samples_per_pixel; sample++) {
+                ray r = get_ray(i, j);
+                pixel_color += ray_color(r, max_depth, world);
+            }
+            out[i] = pixel_samples_scale * pixel_color;
+        }
+    }
+
+    // Image width in pixels (after prepare() the height is height()).
+    int width() const { return image_width; }
 
     // --- Hooks used by the animation (animation.cc) ---------------------------------------
     // Prepares the camera after lookfrom/lookat/... were changed; must be called before
@@ -100,6 +119,15 @@ class camera {
     }
 
   private:
+    // Mixes the image seed and the row number into a well spread 32-bit seed (splitmix32), so
+    // neighbouring rows do not get similar random sequences.
+    static unsigned row_seed(unsigned seed, int j) {
+        unsigned z = seed * 0x9E3779B9u + unsigned(j) + 1u;
+        z = (z ^ (z >> 16)) * 0x85EBCA6Bu;
+        z = (z ^ (z >> 13)) * 0xC2B2AE35u;
+        return z ^ (z >> 16);
+    }
+
     int    image_height;         // Rendered image height
     double pixel_samples_scale;  // Color scale factor for a sum of pixel samples
     point3 center;               // Camera center

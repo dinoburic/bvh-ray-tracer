@@ -22,7 +22,7 @@
 // the reprojection fade out; with --move-history 0 the quadrant is cleared instead. The passes
 // spend their samples only on the pixels that still need them.
 //
-// Everything runs on ONE thread, like raytracer: the window is serviced between rows of a pass.
+// Everything runs on ONE thread: the window is serviced between rows of a pass.
 //
 // Usage:  interactive [--width W] [--depth D] [--max-spp N] [--clamp C] [--keep-motion PX]
 //                     [--history-cap N] [--move-history N] [--no-reproject]
@@ -101,8 +101,7 @@ static void print_usage() {
         "                    reproject, print motion per quadrant and save the images\n"
         "  --after-spp K     with --move-test: then add K more samples to every pixel and\n"
         "                    save the image after 1, 2, 4, 8, ... and K of them\n"
-        "  --seed N          random seed for the samples; the scene stays the same (default:\n"
-        "                    the standard std::rand sequence)\n"
+        "  --seed N          random seed for the samples; the scene stays the same\n"
         "  --out DIR         folder for saved PNG images (default output)\n"
         "  --no-window       accumulate at the starting view, print timings, save PNG, exit\n";
 }
@@ -432,7 +431,7 @@ int main(int argc, char** argv) {
 
     std::clog << "Building scene and BVH...\n";
     hittable_list world = final_scene_world();
-    if (s.seed != 0) std::srand(unsigned(s.seed));   // after the scene: same boxes, other noise
+    if (s.seed != 0) rtw_seed(unsigned(s.seed));   // after the scene: same boxes, other noise
 
     camera cam;
     cam.aspect_ratio      = 1.0;

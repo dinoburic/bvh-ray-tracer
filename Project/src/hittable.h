@@ -29,7 +29,10 @@ class hit_record {
   public:
     point3 p;
     vec3 normal;
-    shared_ptr<material> mat;
+    // Plain pointer, not shared_ptr: hit records are copied for every hit, and copying a
+    // shared_ptr changes a reference count that all threads share (an atomic operation that
+    // slows down multi-threaded rendering). The objects in the scene own the materials.
+    const material* mat;
     double t;
     double u;
     double v;

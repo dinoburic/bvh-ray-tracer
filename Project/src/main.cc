@@ -21,11 +21,27 @@
 #include "sphere.h"
 #include "texture.h"
 #include "scenes.h"
+#include "parallel_render.h"
 
+#include <algorithm>
 #include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <string>
+#include <thread>
+#include <vector>
 
 
-void bouncing_spheres() {
+// A scene = its objects and the camera that looks at them. The functions below only build the
+// scene; main() renders it (sequentially or in parallel, see parallel_render.h).
+struct scene {
+    hittable_list world;
+    camera        cam;
+};
+
+
+scene bouncing_spheres() {
     hittable_list world;
 
     auto checker = make_shared<checker_texture>(0.32, color(.2, .3, .1), color(.9, .9, .9));
@@ -89,11 +105,11 @@ void bouncing_spheres() {
     cam.defocus_angle = 0.6;
     cam.focus_dist    = 10.0;
 
-    cam.render(world);
+    return {world, cam};
 }
 
 
-void checkered_spheres() {
+scene checkered_spheres() {
     hittable_list world;
 
     auto checker = make_shared<checker_texture>(0.32, color(.2, .3, .1), color(.9, .9, .9));
@@ -116,11 +132,11 @@ void checkered_spheres() {
 
     cam.defocus_angle = 0;
 
-    cam.render(world);
+    return {world, cam};
 }
 
 
-void earth() {
+scene earth() {
     auto earth_texture = make_shared<image_texture>("earthmap.jpg");
     auto earth_surface = make_shared<lambertian>(earth_texture);
     auto globe = make_shared<sphere>(point3(0,0,0), 2, earth_surface);
@@ -140,11 +156,11 @@ void earth() {
 
     cam.defocus_angle = 0;
 
-    cam.render(hittable_list(globe));
+    return {hittable_list(globe), cam};
 }
 
 
-void perlin_spheres() {
+scene perlin_spheres() {
     hittable_list world;
 
     auto pertext = make_shared<noise_texture>(4);
@@ -166,11 +182,11 @@ void perlin_spheres() {
 
     cam.defocus_angle = 0;
 
-    cam.render(world);
+    return {world, cam};
 }
 
 
-void quads() {
+scene quads() {
     hittable_list world;
 
     // Materials
@@ -202,11 +218,11 @@ void quads() {
 
     cam.defocus_angle = 0;
 
-    cam.render(world);
+    return {world, cam};
 }
 
 
-void simple_light() {
+scene simple_light() {
     hittable_list world;
 
     auto pertext = make_shared<noise_texture>(4);
@@ -232,11 +248,11 @@ void simple_light() {
 
     cam.defocus_angle = 0;
 
-    cam.render(world);
+    return {world, cam};
 }
 
 
-void cornell_box() {
+scene cornell_box() {
     hittable_list world;
 
     auto red   = make_shared<lambertian>(color(.65, .05, .05));
@@ -276,11 +292,11 @@ void cornell_box() {
 
     cam.defocus_angle = 0;
 
-    cam.render(world);
+    return {world, cam};
 }
 
 
-void cornell_smoke() {
+scene cornell_smoke() {
     hittable_list world;
 
     auto red   = make_shared<lambertian>(color(.65, .05, .05));
@@ -321,11 +337,11 @@ void cornell_smoke() {
 
     cam.defocus_angle = 0;
 
-    cam.render(world);
+    return {world, cam};
 }
 
 
-void final_scene(int image_width, int samples_per_pixel, int max_depth) {
+scene final_scene(int image_width, int samples_per_pixel, int max_depth) {
     hittable_list world = final_scene_world();
 
     camera cam;
@@ -343,27 +359,137 @@ void final_scene(int image_width, int samples_per_pixel, int max_depth) {
 
     cam.defocus_angle = 0;
 
-    cam.render(world);
+    return {world, cam};
 }
 
 
-int main() {
-    auto start = std::chrono::steady_clock::now();
-    switch (0) {
-        case 1:  bouncing_spheres();          break;
-        case 2:  checkered_spheres();         break;
-        case 3:  earth();                     break;
-        case 4:  perlin_spheres();            break;
-        case 5:  quads();                     break;
-        case 6:  simple_light();              break;
-        case 7:  cornell_box();               break;
-        case 8:  cornell_smoke();             break;
-        case 9:  final_scene(800, 10000, 40); break;
-        default: final_scene(400,  1000, 20); break;
+//----------------------------------------------------------------------------------------------
+// Command line
+//----------------------------------------------------------------------------------------------
+
+struct settings {
+    int         scene   = 10;     // 1-8 small scenes, 9 = final scene (book quality), 10 = final scene
+    int         width   = 0;      // 0 = the scene's own value
+    int         spp     = 0;      // samples per pixel, 0 = the scene's own value
+    int         depth   = 0;      // max ray depth, 0 = the scene's own value
+    render_mode mode    = render_mode::sequential;
+    int         threads = 1;
+    unsigned    seed    = 0;
+    std::string out     = "-";    // "-" = PPM to standard output, "none" = no image
+};
+
+static void print_usage() {
+    std::clog <<
+        "Usage: raytracer [options] > image.ppm\n"
+        "  --scene N      1 bouncing spheres, 2 checkered, 3 earth, 4 perlin, 5 quads,\n"
+        "                 6 simple light, 7 cornell box, 8 cornell smoke,\n"
+        "                 9 final scene 800x800 10000 spp depth 40,\n"
+        "                 10 final scene 400x400 1000 spp depth 20 (default)\n"
+        "  --width W      image width (default: the scene's)\n"
+        "  --spp N        samples per pixel (default: the scene's)\n"
+        "  --depth D      max ray depth (default: the scene's)\n"
+        "  --mode M       sequential (default), openmp or threads\n"
+        "  --threads T    number of threads for openmp/threads, 0 = all hardware threads\n"
+        "  --seed S       random seed of the samples (the scene itself stays the same)\n"
+        "  --out FILE     write the PPM image to FILE; - = standard output (default),\n"
+        "                 none = do not write it (for time measurements)\n"
+        "\n"
+        "At the end one line for scripts is printed to standard error:\n"
+        "  RESULT scene=.. width=.. height=.. spp=.. depth=.. mode=.. threads=.. build_s=.. render_s=..\n";
+}
+
+static bool parse_args(int argc, char** argv, settings& s) {
+    for (int a = 1; a < argc; a++) {
+        std::string arg = argv[a];
+        if (a + 1 >= argc) return false;
+        std::string val = argv[++a];
+
+        if      (arg == "--scene")   s.scene   = std::atoi(val.c_str());
+        else if (arg == "--width")   s.width   = std::atoi(val.c_str());
+        else if (arg == "--spp")     s.spp     = std::atoi(val.c_str());
+        else if (arg == "--depth")   s.depth   = std::atoi(val.c_str());
+        else if (arg == "--threads") s.threads = std::atoi(val.c_str());
+        else if (arg == "--seed")    s.seed    = unsigned(std::strtoul(val.c_str(), nullptr, 10));
+        else if (arg == "--out")     s.out     = val;
+        else if (arg == "--mode") { if (!parse_render_mode(val, s.mode)) return false; }
+        else return false;
+    }
+    return s.scene >= 1 && s.scene <= 10 && s.width >= 0 && s.spp >= 0 && s.depth >= 0 &&
+           s.threads >= 0;
+}
+
+static scene build_scene(int n) {
+    switch (n) {
+        case 1:  return bouncing_spheres();
+        case 2:  return checkered_spheres();
+        case 3:  return earth();
+        case 4:  return perlin_spheres();
+        case 5:  return quads();
+        case 6:  return simple_light();
+        case 7:  return cornell_box();
+        case 8:  return cornell_smoke();
+        case 9:  return final_scene(800, 10000, 40);
+        default: return final_scene(400,  1000, 20);
+    }
+}
+
+static bool write_ppm(std::ostream& out, const std::vector<color>& image, int width, int height) {
+    out << "P3\n" << width << ' ' << height << "\n255\n";
+    for (const color& c : image) write_color(out, c);
+    return bool(out);
+}
+
+
+int main(int argc, char** argv) {
+    settings s;
+    if (!parse_args(argc, argv, s)) {
+        print_usage();
+        return 1;
+    }
+    if (s.mode == render_mode::sequential) s.threads = 1;
+    if (s.threads == 0) s.threads = int(std::max(1u, std::thread::hardware_concurrency()));
+
+    // Scene and BVH (always on the main thread, before rendering: same scene on every run).
+    auto t0 = std::chrono::steady_clock::now();
+    scene sc = build_scene(s.scene);
+    if (s.width > 0) sc.cam.image_width       = s.width;
+    if (s.spp   > 0) sc.cam.samples_per_pixel = s.spp;
+    if (s.depth > 0) sc.cam.max_depth         = s.depth;
+    sc.cam.prepare();
+    auto t1 = std::chrono::steady_clock::now();
+
+    const int width = sc.cam.width(), height = sc.cam.height();
+    std::clog << "Scene " << s.scene << ": " << width << "x" << height << ", "
+              << sc.cam.samples_per_pixel << " spp, depth " << sc.cam.max_depth << ", "
+              << render_mode_name(s.mode) << ", " << s.threads << " thread(s)\n";
+
+    std::vector<color> image;
+    if (!render_image(sc.cam, sc.world, image, s.mode, s.threads, s.seed)) {
+        std::cerr << "ERROR: mode '" << render_mode_name(s.mode) << "' is not implemented yet.\n";
+        return 3;
+    }
+    auto t2 = std::chrono::steady_clock::now();
+
+    std::chrono::duration<double> build_s = t1 - t0, render_s = t2 - t1;
+    std::clog << "Render time: " << render_s.count() << " seconds (scene + BVH: "
+              << build_s.count() << " s)\n";
+
+    if (s.out == "-") {
+        write_ppm(std::cout, image, width, height);
+    } else if (s.out != "none") {
+        std::ofstream file(s.out);
+        if (!write_ppm(file, image, width, height)) {
+            std::cerr << "ERROR: could not write " << s.out << "\n";
+            return 2;
+        }
     }
 
-    auto end = std::chrono::steady_clock::now();
-    std::chrono::duration<double> elapsed = end - start;
-
-    std::clog << "Render time: " << elapsed.count() << " seconds\n";
+    char line[256];
+    std::snprintf(line, sizeof(line),
+                  "RESULT scene=%d width=%d height=%d spp=%d depth=%d mode=%s threads=%d "
+                  "build_s=%.4f render_s=%.4f\n",
+                  s.scene, width, height, sc.cam.samples_per_pixel, sc.cam.max_depth,
+                  render_mode_name(s.mode), s.threads, build_s.count(), render_s.count());
+    std::clog << line;
+    return 0;
 }

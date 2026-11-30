@@ -14,6 +14,7 @@ include_directories(src)
 
 add_executable(raytracer
     src/main.cc
+    src/parallel_render.h
     src/external/stb_image.h
     src/aabb.h
     src/bvh.h
@@ -77,12 +78,9 @@ if(BUILD_ANIMATION)
         src/rtweekend.h
         src/external/stb_image_write.h
     )
-    # Thread-safe random numbers (see rtweekend.h)
-    target_compile_definitions(animation PRIVATE RTW_MULTITHREADED)
     target_link_libraries(animation PRIVATE glfw OpenGL::GL Threads::Threads)
 
-    # Interactive viewer with temporal (progressive) accumulation. Sequential (one thread),
-    # uses std::rand() like raytracer, so it is NOT built with RTW_MULTITHREADED.
+    # Interactive viewer with temporal (progressive) accumulation and reprojection.
     add_executable(interactive
         src/interactive.cc
         src/gl_display.h

@@ -39,9 +39,12 @@ Path tracer u C++-u, rađen prema knjizi *Ray Tracing: The Next Week* (Peter Shi
 ```
 Project/
 ├── CMakeLists.txt
-├── src/              <- main.cc, animation.cc, interactive.cc i .h fajlovi (scenes.h: finalna scena, gl_display.h: GLFW prozor)
+├── src/              <- main.cc, animation.cc, interactive.cc i .h fajlovi (scenes.h: finalna scena, gl_display.h: GLFW prozor,
+│                        parallel_render.h: sekvencijalno / OpenMP / std::thread renderovanje)
 │   └── external/     <- stb_image.h
 ├── images/           <- earthmap.jpg (tekstura)
+├── tools/            <- benchmark.py (mjerenje), merge_results.py (spajanje rezultata svih računara)
+├── benchmarks/       <- results/*.csv: rezultati mjerenja sa svakog računara
 └── output/           <- renderovane slike
 ```
 
@@ -87,7 +90,20 @@ build\Release\raytracer > output\image.ppm
 ./build/Release/raytracer > output/image.ppm
 ```
 
-Tokom renderovanja se u terminalu ispisuje preostali broj redova (`Scanlines remaining`).
+Bez opcija se renderuje finalna scena 400×400, 1000 uzoraka, dubina 20. Opcije (`raytracer --help` ispiše sve):
+
+| Opcija | Značenje | Podrazumijevano |
+|---|---|---|
+| `--scene N` | scena, vidi [Odabir scene](#odabir-scene) | 10 |
+| `--width W` / `--spp N` / `--depth D` | širina, uzorci po pikselu, dubina zrake | vrijednosti scene |
+| `--mode M` | `sequential`, `openmp` ili `threads` | `sequential` |
+| `--threads T` | broj niti za `openmp` / `threads`, 0 = sve | 1 |
+| `--seed S` | sjeme slučajnih brojeva uzoraka (scena ostaje ista) | 0 |
+| `--out FILE` | PPM u datoteku; `-` = standardni izlaz, `none` = bez slike | `-` |
+
+Primjer: `./build/Release/raytracer --width 400 --spp 250 --depth 4 --out output/image.ppm`
+
+Na kraju se ispiše vrijeme renderovanja (bez izgradnje scene i BVH-a) i red `RESULT ...` za skripte.
 
 PPM se može otvoriti npr. u [ImageMagick](https://imagemagick.org/), GIMP-u, IrfanView-u ili online PPM vieweru.
 
@@ -185,7 +201,7 @@ Savjeti:
 
 Program `interactive` prikazuje finalnu scenu u prozoru u kojem se kamera pomjera mišem ili tastaturom. Koristi **vremensku (progresivnu) akumulaciju** (temporal accumulation): svaki prolaz renderuje samo **1 uzorak po pikselu** i dodaje ga u bafer. Prozor prikazuje prosjek svih dosadašnjih prolaza, pa se slika pojavi nakon prvog prolaza i postepeno postaje čistija (šum opada kao 1/√N). Kad se kamera pomjeri, bafer se **ne briše cijeli**: stara slika se reprojektuje pomoću **motion vektora** (vidi ispod), a briše se samo onaj dio slike koji se previše pomjerio.
 
-Program je **sekvencijalan**: sve radi na jednoj niti, kao `raytracer`, i koristi isti generator slučajnih brojeva (`std::rand()`), pa je scena ista kao na slikama iz izvještaja. Prozor se osvježava između redova slike, pa reaguje i dok traje prolaz.
+Program je **sekvencijalan**: sve radi na jednoj niti. Prozor se osvježava između redova slike, pa reaguje i dok traje prolaz.
 
 Build je isti kao za animaciju (`cmake --build build/Release`). Pokretanje iz foldera `Project/`:
 
@@ -268,7 +284,7 @@ Na Apple M5 (finalna scena bez velike sfere magle) prva slika (1 spp) se pojavi 
 
 ## Odabir scene
 
-U `src/main.cc`, u funkciji `main()`, promijeni broj u `switch`:
+Opcija `--scene N`:
 
 | # | Scena |
 |---|---|
@@ -280,16 +296,54 @@ U `src/main.cc`, u funkciji `main()`, promijeni broj u `switch`:
 | 6 | `simple_light` |
 | 7 | `cornell_box` |
 | 8 | `cornell_smoke` |
-| 9 | `final_scene` (sve mogućnosti zajedno) |
+| 9 | `final_scene` 800×800, 10000 uzoraka, dubina 40: visok kvalitet (traje vrlo dugo) |
+| 10 | `final_scene` 400×400, 1000 uzoraka, dubina 20: podrazumijevano, oko 110 s na Apple M5 |
 
-Za finalnu scenu parametri su `final_scene(širina, uzorci_po_pikselu, max_dubina)`:
-
-- `final_scene(800, 10000, 40)`: visok kvalitet (traje vrlo dugo)
-- `final_scene(400, 1000, 20)`: podrazumijevano (`default` u `main.cc`), dobar kvalitet, oko 110 s na Apple M5
-- `final_scene(400, 250, 4)`: brza testna verzija (lošiji kvalitet slike), oko 14 s; s njom su rađena mjerenja u izvještajima
+Brza testna verzija finalne scene, s kojom su rađena mjerenja u Checkpointima 2 i 3: `--width 400 --spp 250 --depth 4` (oko 14 s).
 
 Što su veći `samples_per_pixel` i `max_depth`, slika je kvalitetnija, ali je renderovanje sporije.
 
 **Napomena 1:** scene 3 i 9 koriste `images/earthmap.jpg`. Datoteka mora biti dostupna pri pokretanju, inače se tekstura neće učitati.
 
 **Napomena 2:** scena 1 je brskorisna jer je motion blur izbačen iz koda
+
+## Paralelizacija (Checkpoint 4): dogovor za tim
+
+Sve tri tehnike se mjere na četiri računara, pa svi koriste isti kod za mjerenje i isti način
+podjele posla. Ovo je urađeno kao zajednički temelj (osoba 1):
+
+- **Slučajni brojevi:** svaka nit ima svoj `std::mt19937` (`rtweekend.h`). `std::rand()` nije bezbjedan za više niti i daje **različite brojeve na MSVC-u i clang/gcc-u**, pa bi i5-7200U (MSVC) imao drugačiju scenu od ostalih. `mt19937` je isti na svim kompajlerima, pa je scena ista na sva četiri računara. (Zbog toga se visine kutija i položaj malih sfera razlikuju od slika iz ranijih izvještaja; sekvencijalno vrijeme je ostalo isto, oko 3,3 s za 300×300, 50 spp, dubina 20 na Apple M5.)
+- **`hit_record::mat`** je običan pokazivač (`const material*`), a ne `shared_ptr`, pa kopiranje pogotka ne mijenja zajednički brojač referenci (atomska operacija koja usporava niti).
+- **`camera::render_row(j, world, out, seed)`** renderuje jedan red slike. Prije reda se generator niti postavi na sjeme koje zavisi samo od reda, pa **ispravna paralelna verzija daje bit po bit istu sliku kao sekvencijalna**, bez obzira koja nit renderuje koji red. Funkcija ne dira ništa zajedničko, pa je više niti smije zvati istovremeno.
+- **`src/parallel_render.h`** je jedino mjesto gdje se slika dijeli među nitima. `render_sequential` je urađen. `render_openmp` (osoba 2) i `render_threads` (osoba 3) su prazni i vraćaju `false`, a tada `raytracer` izlazi s kodom 3. **Oblik ovih funkcija se ne mijenja bez dogovora.**
+- SIMD (osoba 4) ubrzava posao unutar `render_row` (npr. `aabb::hit`, oko 25 % vremena), uključuje se pri buildu i kombinuje se s oba načina.
+
+### Mjerenje na svom računaru
+
+Iz foldera `Project/`, nakon Release builda (`python` umjesto `python3` na Windowsu):
+
+```
+python3 tools/benchmark.py --quick              # provjera da sve radi (~1 min), rezultat ne commitati
+python3 tools/benchmark.py                      # pravo mjerenje: 400x400, 100 spp, dubina 20, 3 ponavljanja
+python3 tools/benchmark.py --variant simd --build build-simd   # SIMD build, poseban build folder
+```
+
+Skripta zapiše procesor, jezgre, OS i kompajler, pokrene sve načine za 1, 2, 4, ... niti i
+sve logičke jezgre, uporedi svaku sliku sa sekvencijalnom (`identical` ili RMSE) i upiše
+rezultat u `benchmarks/results/<procesor>_<varijanta>_<datum>.csv`. Taj CSV se commituje.
+Na kraju `python3 tools/merge_results.py` spoji sve CSV-ove u `benchmarks/summary.md`.
+Laptop treba biti na punjaču, u režimu visokih performansi, s ugašenim ostalim programima.
+
+### Računari i šta to znači za build
+
+| Računar | Arhitektura | SIMD | Napomena |
+|---|---|---|---|
+| Apple M5 (10 jezgri: 4 P + 6 E), macOS, Apple clang | ARM64 | NEON | OpenMP: `brew install libomp` (Apple clang ga nema) |
+| AMD Ryzen AI 9 HX 370 | x86-64 | SSE4.2, AVX2, AVX-512 | |
+| Intel Core i5-7200U (2 jezgre / 4 niti), MSVC | x86-64 | SSE4.2, AVX2 | MSVC: `/openmp` je OpenMP 2.0 (brojač petlje mora biti `int`, nema `collapse`); `/openmp:llvm` za noviji |
+| Intel Core i5-1135G7 (4 jezgre / 8 niti) | x86-64 | SSE4.2, AVX2, AVX-512 | |
+
+Zajednički SIMD skup za sva tri x86 računara je **AVX2** (sa SSE kao osnovom), a M5 ima samo
+**NEON**. SIMD kod zato treba imati x86 granu (`<immintrin.h>`, radi i na MSVC-u), ARM granu
+(`<arm_neon.h>`) i skalarnu rezervu. GCC/Clang vector extensions ne rade na MSVC-u.
+Svako builda kod kod sebe; ne prenosite binarni fajl s `-march=native` na drugi računar.

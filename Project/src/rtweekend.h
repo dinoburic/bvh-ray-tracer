@@ -15,10 +15,8 @@
 #include <limits>
 #include <memory>
 
-#ifdef RTW_MULTITHREADED
 #include <atomic>
 #include <random>
-#endif
 
 
 // C++ Std Usings
@@ -39,23 +37,27 @@ inline double degrees_to_radians(double degrees) {
     return degrees * pi / 180.0;
 }
 
-#ifdef RTW_MULTITHREADED
-// std::rand() is not safe to call from several threads at once, so the multi-threaded
-// build (the animation) gives every thread its own generator. Seeds are handed out in the
-// order threads first ask for a number, so the main thread (which builds the scene) always
-// gets the same seed and the scene looks the same on every run.
+// RANDOM NUMBERS
+// Every thread has its own generator, because std::rand() is not safe to call from several
+// threads at once. std::mt19937 is also defined exactly by the C++ standard, so it gives the
+// same numbers with every compiler (std::rand() does not: MSVC and clang/gcc differ). The scene
+// is built on the main thread before rendering starts, so the scene (box heights, sphere
+// positions, Perlin noise) is the same on every computer and every run.
+inline std::mt19937& rtw_generator() {
+    static std::atomic<unsigned> next_thread(0);
+    thread_local std::mt19937 generator(5489u + 7919u * next_thread++);
+    return generator;
+}
+
+// Restarts the generator of the CALLING thread from `seed`.
+inline void rtw_seed(unsigned seed) {
+    rtw_generator().seed(seed);
+}
+
 inline double random_double() {
     // Returns a random real in [0,1).
-    static std::atomic<unsigned> next_seed(0);
-    thread_local std::mt19937 generator(5489u + 7919u * next_seed++);
-    return generator() * (1.0 / 4294967296.0);
+    return rtw_generator()() * (1.0 / 4294967296.0);
 }
-#else
-inline double random_double() {
-    // Returns a random real in [0,1).
-    return std::rand() / (RAND_MAX + 1.0);
-}
-#endif
 
 inline double random_double(double min, double max) {
     // Returns a random real in [min,max).
