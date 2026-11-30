@@ -12,6 +12,8 @@ endif()
 
 include_directories(src)
 
+find_package(Threads REQUIRED)
+
 add_executable(raytracer
     src/main.cc
     src/external/stb_image.h
@@ -32,7 +34,10 @@ add_executable(raytracer
     src/sphere.h
     src/texture.h
     src/vec3.h
+    src/parallel.h
 )
+
+target_link_libraries(raytracer PRIVATE Threads::Threads)
 
 if(MSVC)
     add_compile_options(/W4)
@@ -49,7 +54,6 @@ if(BUILD_ANIMATION)
     cmake_minimum_required(VERSION 3.14)   # FetchContent_MakeAvailable
 
     find_package(OpenGL REQUIRED)
-    find_package(Threads REQUIRED)
     find_package(glfw3 3.3 QUIET)
 
     if(NOT glfw3_FOUND)
@@ -81,8 +85,9 @@ if(BUILD_ANIMATION)
     target_compile_definitions(animation PRIVATE RTW_MULTITHREADED)
     target_link_libraries(animation PRIVATE glfw OpenGL::GL Threads::Threads)
 
-    # Interactive viewer with temporal (progressive) accumulation. Sequential (one thread),
-    # uses std::rand() like raytracer, so it is NOT built with RTW_MULTITHREADED.
+    # Interactive viewer. Workers render; the main thread services the GLFW window.
+    # Not built with RTW_MULTITHREADED: the scene stays on std::rand(), and per-thread
+    # generators are switched on at runtime (rtw_use_threaded_rng) before sampling.
     add_executable(interactive
         src/interactive.cc
         src/gl_display.h
@@ -90,7 +95,8 @@ if(BUILD_ANIMATION)
         src/camera.h
         src/color.h
         src/rtweekend.h
+        src/parallel.h
         src/external/stb_image_write.h
     )
-    target_link_libraries(interactive PRIVATE glfw OpenGL::GL)
+    target_link_libraries(interactive PRIVATE glfw OpenGL::GL Threads::Threads)
 endif()

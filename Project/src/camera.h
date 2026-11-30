@@ -4,8 +4,14 @@
 // HEADER DEDICATED TO CAMERA, PICTURE, AND RENDERING PARAMETERS
 //==============================================================================================
 
+#include "rtweekend.h"
+
 #include "hittable.h"
 #include "material.h"
+#include "parallel.h"
+
+#include <chrono>
+#include <vector>
 
 
 class camera {
@@ -27,28 +33,82 @@ class camera {
     void render(const hittable& world) {
         initialize();
 
-		// Write the PPM image header to standard output
-        std::cout << "P3\n" << image_width << ' ' << image_height << "\n255\n";
+        // No threading flags: the original loop, std::rand(), and a PPM streamed to stdout.
+        if (g_render_options().legacy && !g_render_options().compare) {
+            std::cout << "P3\n" << image_width << ' ' << image_height << "\n255\n";
 
-		// Loop over each pixel in the image, generating rays and accumulating color samples
-        for (int j = 0; j < image_height; j++) {
+            for (int j = 0; j < image_height; j++) {
+                std::clog << "\rScanlines remaining: " << (image_height - j) << ' ' << std::flush;
 
-			// Print progress to standard error
-			// Use clog to write to standard error, so that the progress output does not interfere with the image data being 
-            // written to standard output
-            std::clog << "\rScanlines remaining: " << (image_height - j) << ' ' << std::flush;
-
-            for (int i = 0; i < image_width; i++) {
-                color pixel_color(0,0,0);
-                for (int sample = 0; sample < samples_per_pixel; sample++) {
-                    ray r = get_ray(i, j);
-                    pixel_color += ray_color(r, max_depth, world);
+                for (int i = 0; i < image_width; i++) {
+                    color pixel_color(0,0,0);
+                    for (int sample = 0; sample < samples_per_pixel; sample++) {
+                        ray r = get_ray(i, j);
+                        pixel_color += ray_color(r, max_depth, world);
+                    }
+                    write_color(std::cout, pixel_samples_scale * pixel_color);
                 }
-                write_color(std::cout, pixel_samples_scale * pixel_color);
             }
+
+            std::clog << "\rDone.                 \n";
+            return;
         }
 
-        std::clog << "\rDone.                 \n";
+        // Several threads call sample_pixel, so each gets its own generator. The scene was
+        // already built with std::rand(), and that sequence is left alone.
+        rtw_use_threaded_rng();
+
+        const int width  = image_width;
+        const int height = image_height;
+        std::vector<color> pixels(static_cast<size_t>(width) * height);
+
+        auto draw = [&](work_schedule sch, bool log) {
+            parallel_job job;
+            job.report_progress = log;
+            job.label = schedule_name(sch);
+            job.configure(width, height, g_render_options().threads, g_render_options().tile, sch, nullptr);
+
+            if (log) {
+                std::clog << schedule_name(sch) << ", " << job.thread_count() << " threads";
+                if (schedule_uses_tiles(sch))
+                    std::clog << ", tile " << g_render_options().tile;
+                std::clog << ", " << job.region_count() << " pieces\n";
+            }
+
+            auto t0 = std::chrono::steady_clock::now();
+            job.start([&](const image_tile& r) {
+                for (int j = r.y0; j < r.y1; j++)
+                    for (int i = r.x0; i < r.x1; i++)
+                        pixels[static_cast<size_t>(j) * width + i] = sample_pixel(i, j, world);
+            });
+            job.join();
+            std::chrono::duration<double> dt = std::chrono::steady_clock::now() - t0;
+            if (log)
+                std::clog << "\n" << schedule_name(sch) << " finished in " << dt.count() << " s\n";
+            return dt.count();
+        };
+
+        if (g_render_options().compare) {
+            std::clog << "Comparing static/dynamic and rows/tiles. "
+                         "The PPM is the last schedule (dynamic-tiles); "
+                         "noise differs because each thread has its own random stream.\n"
+                         "One untimed pass runs first so the later timings are not paying for a cold cache.\n";
+            draw(work_schedule::dynamic_rows, false);
+            double times[4];
+            const work_schedule* schedules = all_work_schedules();
+            for (int s = 0; s < 4; s++)
+                times[s] = draw(schedules[s], true);
+            std::clog << "Schedule comparison (seconds):\n";
+            for (int s = 0; s < 4; s++)
+                std::clog << "  " << schedule_name(schedules[s]) << "  " << times[s] << "\n";
+        } else {
+            draw(g_render_options().schedule, true);
+        }
+
+        std::cout << "P3\n" << width << ' ' << height << "\n255\n";
+        for (const color& px : pixels)
+            write_color(std::cout, px);
+        std::clog << "Done.                 \n";
     }
 
     // --- Hooks used by the animation (animation.cc) ---------------------------------------

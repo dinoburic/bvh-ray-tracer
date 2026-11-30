@@ -23,6 +23,7 @@
 #include "scenes.h"
 
 #include <chrono>
+#include <string>
 
 
 void bouncing_spheres() {
@@ -325,7 +326,20 @@ void cornell_smoke() {
 }
 
 
+struct tracer_cli {
+    int scene = 0;     // 0 = the default final scene, 1..9 as in the switch below
+    int width = -1;    // overrides final_scene only; other scenes keep their own size
+    int spp   = -1;
+    int depth = -1;
+};
+
+static tracer_cli cli;
+
 void final_scene(int image_width, int samples_per_pixel, int max_depth) {
+    if (cli.width > 0) image_width = cli.width;
+    if (cli.spp > 0)   samples_per_pixel = cli.spp;
+    if (cli.depth > 0) max_depth = cli.depth;
+
     hittable_list world = final_scene_world();
 
     camera cam;
@@ -347,9 +361,81 @@ void final_scene(int image_width, int samples_per_pixel, int max_depth) {
 }
 
 
-int main() {
+static void print_usage() {
+    std::clog <<
+        "Usage: raytracer [options]\n"
+        "  --scene N        1 bouncing spheres, 2 checkered, 3 earth, 4 perlin, 5 quads,\n"
+        "                   6 simple light, 7 cornell box, 8 cornell smoke, 9 final scene.\n"
+        "                   0 (default) is the final scene at 400x400, 1000 spp, depth 20.\n"
+        "  --width W        final scene only: image width (default depends on the scene)\n"
+        "  --spp S          final scene only: samples per pixel\n"
+        "  --depth D        final scene only: max ray depth\n"
+        "  --threads T      worker threads, 0 = all cores. Without this flag the original\n"
+        "                   one-thread renderer is used.\n"
+        "  --schedule NAME  static-rows | dynamic-rows | static-tiles | dynamic-tiles | compare\n"
+        "  --tile N         tile edge in pixels for the tile schedules (default 32)\n"
+        "\n"
+        "compare renders the same image four times and prints how long each split took.\n"
+        "The PPM written to stdout is the last of the four (dynamic-tiles).\n"
+        "With no threading flags the program behaves exactly as before.\n";
+}
+
+static bool parse_args(int argc, char** argv) {
+    bool threads_set = false;
+    bool schedule_set = false;
+    for (int a = 1; a < argc; a++) {
+        std::string arg = argv[a];
+        auto next_int = [&](int& target) {
+            if (a + 1 >= argc) return false;
+            target = std::atoi(argv[++a]);
+            return true;
+        };
+
+        bool ok = true;
+        if      (arg == "--scene")   ok = next_int(cli.scene);
+        else if (arg == "--width")   ok = next_int(cli.width);
+        else if (arg == "--spp")     ok = next_int(cli.spp);
+        else if (arg == "--depth")   ok = next_int(cli.depth);
+        else if (arg == "--threads") { ok = next_int(g_render_options().threads); threads_set = ok; }
+        else if (arg == "--tile")    ok = next_int(g_render_options().tile);
+        else if (arg == "--schedule" && a + 1 < argc) {
+            schedule_set = true;
+            ok = parse_work_schedule(argv[++a], g_render_options().schedule, g_render_options().compare);
+        }
+        else if (arg == "--help" || arg == "-h") {
+            print_usage();
+            return false;
+        }
+        else ok = false;
+
+        if (!ok) {
+            std::clog << "Unknown or incomplete option: " << arg << "\n";
+            print_usage();
+            return false;
+        }
+    }
+
+    g_render_options().legacy = !threads_set && !schedule_set;
+    // Asking for a schedule without --threads uses every core. An explicit --threads 1
+    // still runs the parallel path, so it can be compared with the legacy renderer.
+    if (!g_render_options().legacy && !threads_set)
+        g_render_options().threads = 0;
+    if (cli.scene < 0 || cli.scene > 9 || g_render_options().threads < 0 || g_render_options().tile <= 0) {
+        print_usage();
+        return false;
+    }
+    if (cli.width == 0 || cli.spp == 0 || cli.depth == 0)
+        return false;
+    return true;
+}
+
+int main(int argc, char** argv) {
+    if (!parse_args(argc, argv)) {
+        if (argc > 1) return 1;
+    }
+
     auto start = std::chrono::steady_clock::now();
-    switch (0) {
+    switch (cli.scene) {
         case 1:  bouncing_spheres();          break;
         case 2:  checkered_spheres();         break;
         case 3:  earth();                     break;

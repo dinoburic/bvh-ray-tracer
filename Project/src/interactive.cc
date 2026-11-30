@@ -1,5 +1,5 @@
 //==============================================================================================
-// INTERACTIVE VIEWER WITH TEMPORAL (PROGRESSIVE) ACCUMULATION AND REPROJECTION - SEQUENTIAL
+// INTERACTIVE VIEWER WITH TEMPORAL (PROGRESSIVE) ACCUMULATION AND REPROJECTION
 //
 // Instead of rendering all samples per pixel at once, every pass renders ONE sample per pixel
 // and adds it to an accumulation buffer. The window shows the average of all samples so far,
@@ -22,11 +22,15 @@
 // the reprojection fade out; with --move-history 0 the quadrant is cleared instead. The passes
 // spend their samples only on the pixels that still need them.
 //
-// Everything runs on ONE thread, like raytracer: the window is serviced between rows of a pass.
+// Rendering runs on worker threads. The main thread only services the GLFW window (events,
+// redraw, camera moves), the same split as animation.cc. The image is divided either into
+// rows or into tiles, and either handed out in advance (static) or taken from an atomic
+// counter (dynamic). See parallel.h.
 //
 // Usage:  interactive [--width W] [--depth D] [--max-spp N] [--clamp C] [--keep-motion PX]
 //                     [--history-cap N] [--move-history N] [--no-reproject]
 //                     [--move-test DEG [--after-spp K]] [--out DIR]
+//                     [--threads T] [--schedule NAME] [--tile N]
 //                     [--no-window]
 //
 // Controls:  mouse drag / arrow keys  orbit the camera     W / S or scroll  zoom in / out
@@ -47,7 +51,11 @@
 #include "rtweekend.h"
 
 #include "camera.h"
+#include "parallel.h"
 #include "scenes.h"
+
+#include <atomic>
+#include <mutex>
 
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include "external/stb_image_write.h"
@@ -77,6 +85,10 @@ struct settings {
     double      move_test   = 0;      // --no-window: orbit by this many degrees and reproject
     int         after_spp   = 0;      // --move-test: samples added after the move
     int         seed        = 0;      // seed for the samples (the scene is built before it), 0 = default
+    int         threads     = 0;      // 0 = all cores; workers render, main thread runs GLFW
+    int         tile        = 32;     // edge of one tile, for the tile schedules
+    work_schedule schedule  = work_schedule::dynamic_rows;
+    bool        bench       = false;  // --schedule compare: time one pass of each split, then view
     std::string out_dir     = "output";
     bool        window      = true;
 };
@@ -102,7 +114,13 @@ static void print_usage() {
         "  --after-spp K     with --move-test: then add K more samples to every pixel and\n"
         "                    save the image after 1, 2, 4, 8, ... and K of them\n"
         "  --seed N          random seed for the samples; the scene stays the same (default:\n"
-        "                    the standard std::rand sequence)\n"
+        "                    the standard std::rand sequence for the scene, then one generator\n"
+        "                    per render thread)\n"
+        "  --threads T       render threads, 0 = all cores (default 0). The main thread does\n"
+        "                    not render; it only services the window.\n"
+        "  --schedule NAME   static-rows | dynamic-rows (default) | static-tiles | dynamic-tiles\n"
+        "                    | compare (time one pass of each, then show dynamic-rows)\n"
+        "  --tile N          tile edge in pixels (default 32)\n"
         "  --out DIR         folder for saved PNG images (default output)\n"
         "  --no-window       accumulate at the starting view, print timings, save PNG, exit\n";
 }
@@ -132,6 +150,10 @@ static bool parse_args(int argc, char** argv, settings& s) {
         else if (arg == "--move-test")    ok = next_double(s.move_test);
         else if (arg == "--after-spp")    ok = next_int(s.after_spp);
         else if (arg == "--seed")         ok = next_int(s.seed);
+        else if (arg == "--threads")      ok = next_int(s.threads);
+        else if (arg == "--tile")         ok = next_int(s.tile);
+        else if (arg == "--schedule" && a + 1 < argc)
+            ok = parse_work_schedule(argv[++a], s.schedule, s.bench);
         else if (arg == "--no-reproject") s.reproject = false;
         else if (arg == "--no-window")    s.window = false;
         else if (arg == "--out" && a + 1 < argc) s.out_dir = argv[++a];
@@ -140,7 +162,8 @@ static bool parse_args(int argc, char** argv, settings& s) {
         if (!ok) return false;
     }
     return s.width > 0 && s.depth > 0 && s.max_spp > 0 && s.clamp >= 0 &&
-           s.keep_motion >= 0 && s.history_cap >= 0 && s.move_history >= 0 && s.after_spp >= 0;
+           s.keep_motion >= 0 && s.history_cap >= 0 && s.move_history >= 0 && s.after_spp >= 0 &&
+           s.threads >= 0 && s.tile > 0;
 }
 
 
@@ -420,6 +443,56 @@ struct accumulator {
 
 
 //----------------------------------------------------------------------------------------------
+// One-pass timing of the four splits. The colors are thrown away; this only compares how the
+// work is handed out. Each thread has its own random stream, so the noise is not comparable.
+//----------------------------------------------------------------------------------------------
+
+static void bench_schedules(const camera& cam, const hittable& world,
+                            int width, int height, int threads, int tile) {
+    std::clog << "One sample per pixel, four schedules (" << width << "x" << height
+              << ", " << threads << " threads, tile " << tile << "):\n";
+    unsigned long long mix = 0;
+    const work_schedule* schedules = all_work_schedules();
+
+    // Untimed pass: the first schedule would otherwise look slower only because the
+    // scene data is not in cache yet.
+    {
+        parallel_job warmup;
+        warmup.configure(width, height, threads, tile, work_schedule::dynamic_rows, nullptr);
+        warmup.start([&](const image_tile& r) {
+            for (int j = r.y0; j < r.y1; j++)
+                for (int i = r.x0; i < r.x1; i++)
+                    (void)cam.sample_pixel(i, j, world);
+        });
+        warmup.join();
+    }
+
+    for (int s = 0; s < 4; s++) {
+        work_schedule sch = schedules[s];
+        parallel_job job;
+        job.configure(width, height, threads, tile, sch, nullptr);
+        std::atomic<unsigned long long> touch{0};
+        auto t0 = std::chrono::steady_clock::now();
+        job.start([&](const image_tile& r) {
+            unsigned long long local = 0;
+            for (int j = r.y0; j < r.y1; j++)
+                for (int i = r.x0; i < r.x1; i++) {
+                    color c = cam.sample_pixel(i, j, world);
+                    local += static_cast<unsigned long long>(std::fabs(c.x()) * 1.0e6);
+                }
+            touch.fetch_add(local, std::memory_order_relaxed);
+        });
+        job.join();
+        std::chrono::duration<double> dt = std::chrono::steady_clock::now() - t0;
+        mix ^= touch.load(std::memory_order_relaxed);
+        std::clog << "  " << schedule_name(sch) << "  " << dt.count() << " s\n";
+    }
+    std::clog << "Checksum " << mix << " (not an image comparison).\n"
+              << "The window continues with dynamic-rows.\n";
+}
+
+
+//----------------------------------------------------------------------------------------------
 // Main
 //----------------------------------------------------------------------------------------------
 
@@ -433,6 +506,9 @@ int main(int argc, char** argv) {
     std::clog << "Building scene and BVH...\n";
     hittable_list world = final_scene_world();
     if (s.seed != 0) std::srand(unsigned(s.seed));   // after the scene: same boxes, other noise
+    // Scene geometry above used std::rand(). Samples from here on use one generator per thread.
+    rtw_use_threaded_rng(static_cast<unsigned>(s.seed));
+    s.threads = resolve_thread_count(s.threads);
 
     camera cam;
     cam.aspect_ratio      = 1.0;
@@ -457,10 +533,12 @@ int main(int argc, char** argv) {
     acc.init(width, height);
     if (s.reproject) acc.fill_gbuffer(cam, world);
 
+    if (s.bench)
+        bench_schedules(cam, world, width, height, s.threads, s.tile);
+
     std::vector<unsigned char> rgb(width * height * 3, 0);      // displayed average
     std::vector<unsigned char> motion_rgb(width * height * 3, 0);
     int    samples      = 0;       // samples per pixel of the least converged pixel
-    int    next_row     = 0;       // where the current pass continues
     bool   camera_moved = false;
     bool   save_request = false;
     bool   show_motion  = false;
@@ -511,10 +589,8 @@ int main(int argc, char** argv) {
         samples = acc.min_samples();
 
         // No quadrant kept its full history: the timing starts again, like before.
-        if (!s.reproject || acc.quadrants_kept() == 0) {
-            next_row = 0;
+        if (!s.reproject || acc.quadrants_kept() == 0)
             restart_timing();
-        }
     };
 
     gl_display view;
@@ -552,8 +628,10 @@ int main(int argc, char** argv) {
         }
     }
 
-    std::clog << width << "x" << height << ", depth " << s.depth << ", 1 thread, up to "
-              << s.max_spp << " spp";
+    std::clog << width << "x" << height << ", depth " << s.depth << ", "
+              << s.threads << " worker threads, " << schedule_name(s.schedule);
+    if (schedule_uses_tiles(s.schedule)) std::clog << " (tile " << s.tile << ")";
+    std::clog << ", up to " << s.max_spp << " spp";
     if (s.clamp > 0) std::clog << ", clamp " << s.clamp;
     if (s.reproject) {
         std::clog << ", reprojection (keep quadrant if motion <= " << s.keep_motion << " px";
@@ -584,6 +662,73 @@ int main(int argc, char** argv) {
 
     since_reset = std::chrono::steady_clock::now();   // don't count scene building / window setup
 
+    // Workers publish finished pixels into `rgb` under this mutex. The main thread copies
+    // that buffer out and uploads it, so GLFW calls stay on this thread.
+    std::mutex rgb_mutex;
+    std::atomic<bool> stop_workers{false};
+
+    // One accumulation pass. `every_pixel` is for the post-move measurement, which must add a
+    // sample even to pixels that already reached max_spp. Returns true if the window asked
+    // the workers to stop (camera move or close) before the pass covered the image.
+    auto render_pass = [&](bool every_pixel) -> bool {
+        stop_workers.store(false, std::memory_order_relaxed);
+        parallel_job job;
+        job.report_progress = !s.window;
+        job.label = schedule_name(s.schedule);
+        job.configure(width, height, s.threads, s.tile, s.schedule, &stop_workers);
+        job.start([&](const image_tile& tile) {
+            for (int j = tile.y0; j < tile.y1; j++) {
+                for (int i = tile.x0; i < tile.x1; i++) {
+                    int k = j * width + i;
+                    if (!every_pixel && acc.count[k] >= s.max_spp) continue;
+                    acc.sum[k]   += clamp_sample(cam.sample_pixel(i, j, world), s.clamp);
+                    acc.count[k] += 1;
+                }
+            }
+            std::lock_guard<std::mutex> lock(rgb_mutex);
+            for (int j = tile.y0; j < tile.y1; j++)
+                for (int i = tile.x0; i < tile.x1; i++) {
+                    int k = j * width + i;
+                    acc.pixel_to_bytes(k, &rgb[k * 3]);
+                }
+        });
+
+        if (s.window) {
+            std::vector<unsigned char> snapshot(rgb.size());
+            while (job.regions_done() < job.region_count() &&
+                   !stop_workers.load(std::memory_order_relaxed)) {
+                glfwWaitEventsTimeout(1.0 / 30.0);
+                if (view.should_close() || camera_moved) {
+                    stop_workers.store(true, std::memory_order_relaxed);
+                    break;
+                }
+                if (save_request) {
+                    save_request = false;
+                    std::vector<unsigned char> copy;
+                    {
+                        std::lock_guard<std::mutex> lock(rgb_mutex);
+                        copy = show_motion ? motion_rgb : rgb;
+                    }
+                    save_image(copy, show_motion ? "motion" : "accumulated");
+                }
+                {
+                    std::lock_guard<std::mutex> lock(rgb_mutex);
+                    snapshot = rgb;
+                }
+                int pieces = std::max(job.region_count(), 1);
+                int pct = 100 * job.regions_done() / pieces;
+                char title[240];
+                std::snprintf(title, sizeof(title), "%s%d spp  +%d%%  (%s, %d threads)",
+                              show_motion ? "[motion vectors]  " : "", samples, pct,
+                              schedule_name(s.schedule), job.thread_count());
+                view.set_title(title);
+                view.show(show_motion ? motion_rgb.data() : snapshot.data());
+            }
+        }
+        job.join();
+        return stop_workers.load(std::memory_order_relaxed);
+    };
+
     while (!(s.window && view.should_close())) {
         if (s.window) {
             // While accumulating only peek at events; when done, sleep until there is input.
@@ -602,33 +747,13 @@ int main(int argc, char** argv) {
         }
 
         if (samples < s.max_spp) {
-            // One pass adds one new sample to every pixel that has fewer than max_spp, row by
-            // row, and updates the displayed average. After every few rows the window is
-            // serviced, so it stays responsive even though there is only one thread. If the
-            // camera moves in the middle of a pass, the buffer is reprojected and the pass
-            // simply continues at the same row (the counts are kept per pixel).
-            bool interrupted = false;
-
-            while (next_row < height) {
-                int j = next_row++;
-                for (int i = 0; i < width; i++) {
-                    int k = j * width + i;
-                    if (acc.count[k] >= s.max_spp) continue;
-                    acc.sum[k]   += clamp_sample(cam.sample_pixel(i, j, world), s.clamp);
-                    acc.count[k] += 1;
-                    acc.pixel_to_bytes(k, &rgb[k * 3]);
-                }
-
-                if (s.window && (j % 16 == 15)) {
-                    glfwPollEvents();
-                    if (camera_moved || view.should_close()) { interrupted = true; break; }
-                    refresh_window();
-                }
-            }
+            // Workers add one sample to every pixel that still needs one. This thread only
+            // pumps GLFW. A camera move stops the workers; samples already stored are kept
+            // and reprojected on the next loop, then a new pass starts.
+            bool interrupted = render_pass(false);
+            samples = acc.min_samples();
             if (interrupted) continue;
 
-            next_row = 0;
-            samples  = acc.min_samples();
             if (samples >= s.max_spp && done_seconds == 0) done_seconds = seconds_since_reset();
 
             while (next_milestone < sizeof(milestones) / sizeof(milestones[0]) &&
@@ -663,14 +788,8 @@ int main(int argc, char** argv) {
                 // Convergence after the move: every pass adds one sample to EVERY pixel (also
                 // to pixels that already had max_spp), so all variants get the same new work.
                 for (int pass = 1; pass <= s.after_spp; pass++) {
-                    for (int j = 0; j < height; j++)
-                        for (int i = 0; i < width; i++) {
-                            int k = j * width + i;
-                            acc.sum[k]   += clamp_sample(cam.sample_pixel(i, j, world), s.clamp);
-                            acc.count[k] += 1;
-                        }
+                    render_pass(true);
                     if ((pass & (pass - 1)) == 0 || pass == s.after_spp) {
-                        acc.to_bytes(rgb);
                         char prefix[64];
                         std::snprintf(prefix, sizeof(prefix), "after%04d", pass);
                         save_image(rgb, prefix);
