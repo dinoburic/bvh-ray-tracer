@@ -28,6 +28,9 @@
 #include <string>
 #include <vector>
 
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 enum class render_mode { sequential, openmp, threads };
 
@@ -63,11 +66,32 @@ inline bool render_sequential(const camera& cam, const hittable& world,
 //     for (int j = 0; j < height; j++) cam.render_row(j, world, &image[size_t(j) * width], seed);
 // and compare schedule(static), schedule(dynamic, chunk), schedule(guided).
 // Guard the code with #ifdef _OPENMP so the project still builds without OpenMP (return false).
+
 inline bool render_openmp(const camera& cam, const hittable& world,
                           std::vector<color>& image, int threads, unsigned seed) {
-    (void)cam; (void)world; (void)image; (void)threads; (void)seed;
+
+#ifdef _OPENMP
+
+    const int width = cam.width();
+    const int height = cam.height();
+
+    const int thread_count =
+        (threads > 0) ? threads : omp_get_max_threads();
+
+    #pragma omp parallel for num_threads(thread_count) schedule(runtime)
+    for (int j = 0; j < height; j++) {
+        cam.render_row(j, world, &image[size_t(j) * width], seed);
+    }
+
+    return true;
+
+#else
+
     return false;
+
+#endif
 }
+
 
 
 // TODO Osoba 3 (std::thread): start `threads` std::thread workers that render the rows, e.g.

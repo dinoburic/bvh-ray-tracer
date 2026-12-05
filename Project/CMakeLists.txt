@@ -35,6 +35,16 @@ add_executable(raytracer
     src/vec3.h
 )
 
+# OpenMP podrska (opcionalno, program nece padati ukoliko OpenMP ne postoji)
+find_package(OpenMP)
+
+if(OpenMP_CXX_FOUND)
+    target_link_libraries(raytracer PRIVATE OpenMP::OpenMP_CXX)
+    message(STATUS "OpenMP found: enabled")
+else()
+    message(WARNING "OpenMP not found: building without OpenMP")
+endif()
+
 if(MSVC)
     add_compile_options(/W4)
 endif()
@@ -91,4 +101,8 @@ if(BUILD_ANIMATION)
         src/external/stb_image_write.h
     )
     target_link_libraries(interactive PRIVATE glfw OpenGL::GL)
+
+    if(OpenMP_CXX_FOUND)
+        target_link_libraries(interactive PRIVATE OpenMP::OpenMP_CXX)
+    endif()
 endif()
