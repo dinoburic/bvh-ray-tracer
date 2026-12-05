@@ -458,3 +458,10 @@ Thumbs.db
 # Build output and rendered images/frames of this project
 Project/build/
 Project/output/
+
+# Benchmark results
+Project/benchmark_results
+
+# Generated OpenMP test outputs
+/Project/test_openmp/
+/Project/test_reprojection/
