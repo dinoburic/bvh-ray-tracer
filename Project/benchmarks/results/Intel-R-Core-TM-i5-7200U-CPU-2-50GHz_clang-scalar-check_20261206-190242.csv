@@ -1,0 +1,2 @@
+cpu,arch,os,compiler,build_type,openmp,physical_cores,logical_cores,performance_cores,efficiency_cores,memory_gb,variant,scene,width,spp,depth,seed,mode,threads,repeats,median_s,min_s,max_s,all_s,speedup,efficiency,image_check,date
+Intel(R) Core(TM) i5-7200U CPU @ 2.50GHz,AMD64,Windows 10,Clang 23.1.7,Release,,2,4,,,8,clang-scalar-check,10,400,100,20,1,sequential,1,5,52.9090,51.7062,52.9943,51.9548 51.7062 52.9198 52.9090 52.9943,1.000,1.000,reference,20261206-190242
