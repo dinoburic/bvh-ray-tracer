@@ -458,3 +458,7 @@ Thumbs.db
 # Build output and rendered images/frames of this project
 Project/build/
 Project/output/
+
+# SIMD assignment - generated build and diagnostic files
+Project/build-clang-*/
+Project/clang-vectorization.txt

@@ -1,5 +1,12 @@
 #ifndef AABB_H
 #define AABB_H
+
+#include <cmath>
+#include <limits>
+
+#if defined(__AVX2__)
+#include <immintrin.h>
+#endif
 //==============================================================================================
 // This header defines an Axis-Aligned Bounding Box (AABB), which encloses objects using
 // three intervals representing their minimum and maximum coordinates on the X, Y, and Z axes.
@@ -57,7 +64,7 @@ class aabb {
         return x;
     }
 
-    bool hit(const ray& r, interval ray_t) const {
+    bool hit_scalar(const ray& r, interval ray_t) const {
         const point3& ray_orig = r.origin();
         const vec3&   ray_dir  = r.direction();
 
@@ -80,6 +87,118 @@ class aabb {
                 return false;
         }
         return true;
+    }
+
+
+    bool hit_simd(const ray& r, interval ray_t) const {
+#if defined(__AVX2__)
+
+        const point3& ray_orig = r.origin();
+        const vec3& ray_dir = r.direction();
+
+        // Scalar fallback za specijalne sluèajeve.
+        for (int i = 0; i < 3; i++) {
+            const interval& ax = axis_interval(i);
+
+            if (!std::isfinite(ray_orig[i]) ||
+                !std::isfinite(ray_dir[i]) ||
+                !std::isfinite(ax.min) ||
+                !std::isfinite(ax.max) ||
+                ray_dir[i] == 0.0) {
+                return hit_scalar(r, ray_t);
+            }
+        }
+
+        if (std::isnan(ray_t.min) || std::isnan(ray_t.max))
+            return hit_scalar(r, ray_t);
+
+        // Pakovanje koordinata X, Y i Z u AVX2 registre.
+        const __m256d origin = _mm256_set_pd(
+            0.0, ray_orig[2], ray_orig[1], ray_orig[0]);
+
+        const __m256d direction = _mm256_set_pd(
+            1.0, ray_dir[2], ray_dir[1], ray_dir[0]);
+
+        const __m256d box_min = _mm256_set_pd(
+            0.0, z.min, y.min, x.min);
+
+        const __m256d box_max = _mm256_set_pd(
+            0.0, z.max, y.max, x.max);
+
+        const __m256d one = _mm256_set1_pd(1.0);
+
+        // Paralelno raèunanje presjeka za sve tri ose.
+        const __m256d inv_dir = _mm256_div_pd(one, direction);
+
+        const __m256d t0 = _mm256_mul_pd(
+            _mm256_sub_pd(box_min, origin), inv_dir);
+
+        const __m256d t1 = _mm256_mul_pd(
+            _mm256_sub_pd(box_max, origin), inv_dir);
+
+        // Provjera da nema NaN ili beskonaènih rezultata.
+        const __m256d sign_mask = _mm256_set1_pd(-0.0);
+        const __m256d abs_t0 = _mm256_andnot_pd(sign_mask, t0);
+        const __m256d abs_t1 = _mm256_andnot_pd(sign_mask, t1);
+        const __m256d max_value =
+            _mm256_set1_pd(std::numeric_limits<double>::max());
+
+        const __m256d valid_t0 =
+            _mm256_cmp_pd(abs_t0, max_value, _CMP_LE_OQ);
+
+        const __m256d valid_t1 =
+            _mm256_cmp_pd(abs_t1, max_value, _CMP_LE_OQ);
+
+        if (_mm256_movemask_pd(valid_t0) != 0xF ||
+            _mm256_movemask_pd(valid_t1) != 0xF) {
+            return hit_scalar(r, ray_t);
+        }
+
+        // Bliski i daleki presjeci za svaku osu.
+        __m256d near_t = _mm256_min_pd(t0, t1);
+        __m256d far_t = _mm256_max_pd(t0, t1);
+
+        // Èetvrta (neiskorištena) komponenta ne utièe na redukciju.
+        near_t = _mm256_blend_pd(
+            near_t, _mm256_set1_pd(-INFINITY), 0b1000);
+
+        far_t = _mm256_blend_pd(
+            far_t, _mm256_set1_pd(INFINITY), 0b1000);
+
+        // Horizontalni maksimum: najkasniji ulazak u kutiju.
+        const __m128d near_low = _mm256_castpd256_pd128(near_t);
+        const __m128d near_high = _mm256_extractf128_pd(near_t, 1);
+
+        __m128d near_pair = _mm_max_pd(near_low, near_high);
+        near_pair = _mm_max_sd(
+            near_pair, _mm_unpackhi_pd(near_pair, near_pair));
+
+        const double t_enter = _mm_cvtsd_f64(near_pair);
+
+        // Horizontalni minimum: najraniji izlazak iz kutije.
+        const __m128d far_low = _mm256_castpd256_pd128(far_t);
+        const __m128d far_high = _mm256_extractf128_pd(far_t, 1);
+
+        __m128d far_pair = _mm_min_pd(far_low, far_high);
+        far_pair = _mm_min_sd(
+            far_pair, _mm_unpackhi_pd(far_pair, far_pair));
+
+        const double t_exit = _mm_cvtsd_f64(far_pair);
+
+        // Konaèno poreðenje s intervalom zrake.
+        const double t_min = std::max(ray_t.min, t_enter);
+        const double t_max = std::min(ray_t.max, t_exit);
+
+        return t_max > t_min;
+
+#else
+        return hit_scalar(r, ray_t);
+#endif
+    }
+
+
+    bool hit(const ray& r, interval ray_t) const {
+        return hit_scalar(r, ray_t);
     }
 
     int longest_axis() const {
