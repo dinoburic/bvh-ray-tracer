@@ -374,6 +374,7 @@ struct settings {
     int         depth   = 0;      // max ray depth, 0 = the scene's own value
     render_mode mode    = render_mode::sequential;
     int         threads = 1;
+    int         tile    = 32;     // tile size in pixels for --mode openmp-tiles
     unsigned    seed    = 0;
     std::string out     = "-";    // "-" = PPM to standard output, "none" = no image
 };
@@ -388,7 +389,8 @@ static void print_usage() {
         "  --width W      image width (default: the scene's)\n"
         "  --spp N        samples per pixel (default: the scene's)\n"
         "  --depth D      max ray depth (default: the scene's)\n"
-        "  --mode M       sequential (default), openmp or threads\n"
+        "  --mode M       sequential (default), openmp, threads or openmp-tiles\n"
+        "  --tile N       tile size in pixels for openmp-tiles (default 32)\n"
         "  --threads T    number of threads for openmp/threads, 0 = all hardware threads\n"
         "  --seed S       random seed of the samples (the scene itself stays the same)\n"
         "  --out FILE     write the PPM image to FILE; - = standard output (default),\n"
@@ -409,13 +411,14 @@ static bool parse_args(int argc, char** argv, settings& s) {
         else if (arg == "--spp")     s.spp     = std::atoi(val.c_str());
         else if (arg == "--depth")   s.depth   = std::atoi(val.c_str());
         else if (arg == "--threads") s.threads = std::atoi(val.c_str());
+        else if (arg == "--tile")    s.tile    = std::atoi(val.c_str());
         else if (arg == "--seed")    s.seed    = unsigned(std::strtoul(val.c_str(), nullptr, 10));
         else if (arg == "--out")     s.out     = val;
         else if (arg == "--mode") { if (!parse_render_mode(val, s.mode)) return false; }
         else return false;
     }
     return s.scene >= 1 && s.scene <= 10 && s.width >= 0 && s.spp >= 0 && s.depth >= 0 &&
-           s.threads >= 0;
+           s.threads >= 0 && s.tile > 0;
 }
 
 static scene build_scene(int n) {
@@ -464,7 +467,7 @@ int main(int argc, char** argv) {
               << render_mode_name(s.mode) << ", " << s.threads << " thread(s)\n";
 
     std::vector<color> image;
-    if (!render_image(sc.cam, sc.world, image, s.mode, s.threads, s.seed)) {
+    if (!render_image(sc.cam, sc.world, image, s.mode, s.threads, s.seed, s.tile)) {
         std::cerr << "ERROR: mode '" << render_mode_name(s.mode) << "' is not implemented yet.\n";
         return 3;
     }

@@ -35,6 +35,25 @@ add_executable(raytracer
     src/vec3.h
 )
 
+# OpenMP (optional: without it the openmp modes report "not implemented").
+# macOS: `brew install libomp`; Apple clang needs the Homebrew paths as hints.
+if(APPLE AND NOT OpenMP_CXX_FOUND)
+    execute_process(COMMAND brew --prefix libomp OUTPUT_VARIABLE LIBOMP_PREFIX
+                    OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+    if(LIBOMP_PREFIX AND EXISTS "${LIBOMP_PREFIX}/include/omp.h")
+        set(OpenMP_CXX_FLAGS "-Xpreprocessor -fopenmp -I${LIBOMP_PREFIX}/include")
+        set(OpenMP_CXX_LIB_NAMES "omp")
+        set(OpenMP_omp_LIBRARY "${LIBOMP_PREFIX}/lib/libomp.dylib")
+    endif()
+endif()
+find_package(OpenMP)
+if(OpenMP_CXX_FOUND)
+    target_link_libraries(raytracer PRIVATE OpenMP::OpenMP_CXX)
+    message(STATUS "OpenMP: enabled")
+else()
+    message(WARNING "OpenMP not found: building raytracer without OpenMP")
+endif()
+
 if(MSVC)
     add_compile_options(/W4)
 endif()

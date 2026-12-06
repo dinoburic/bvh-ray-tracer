@@ -146,6 +146,8 @@ def run_once(exe, args, mode, threads, out_path):
     cmd = [exe, "--scene", str(args.scene), "--width", str(args.width), "--spp", str(args.spp),
            "--depth", str(args.depth), "--seed", str(args.seed), "--mode", mode,
            "--threads", str(threads), "--out", out_path or "none"]
+    if mode == "openmp-tiles":
+        cmd += ["--tile", str(args.tile)]
     p = subprocess.run(cmd, capture_output=True, text=True, cwd=PROJECT)
     if p.returncode == NOT_IMPLEMENTED:
         return None, "not implemented"
@@ -197,6 +199,7 @@ def main():
     ap.add_argument("--modes", default="sequential,openmp,threads")
     ap.add_argument("--threads", default=None, help="comma separated, default 1,2,4,... and all cores")
     ap.add_argument("--repeats", type=int, default=3)
+    ap.add_argument("--tile", type=int, default=32, help="tile size for --modes openmp-tiles")
     ap.add_argument("--scene", type=int, default=10)
     ap.add_argument("--width", type=int, default=400)
     ap.add_argument("--spp", type=int, default=100)
@@ -253,7 +256,12 @@ def main():
                 if seconds is None:
                     break
                 times.append(seconds)
-                if r == 0 and mode != "sequential" and os.path.exists(reference):
+                if r == 0 and mode == "openmp-tiles":
+                    # Tiles use their own seeds: compare with the tiled image of the first
+                    # thread count (must be identical); vs. sequential it differs by noise only.
+                    own = os.path.join(tmp, "%s_%d.ppm" % (mode, counts[0]))
+                    check = "reference" if threads == counts[0] else compare_images(own, image)
+                elif r == 0 and mode != "sequential" and os.path.exists(reference):
                     check = compare_images(reference, image)
                 print("  %-10s %3d thread(s)  run %d: %8.3f s" % (mode, threads, r + 1, seconds), flush=True)
             if not times:
