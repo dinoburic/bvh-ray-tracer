@@ -35,6 +35,17 @@ add_executable(raytracer
     src/vec3.h
 )
 
+# Clang automatic vectorization diagnostics
+if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    target_compile_options(raytracer PRIVATE
+        /clang:-Rpass=loop-vectorize
+        /clang:-Rpass-missed=loop-vectorize
+        /clang:-Rpass-analysis=loop-vectorize
+        /clang:-Rpass=slp-vectorizer
+        /clang:-Rpass-missed=slp-vectorizer
+    )
+endif()
+
 if(MSVC)
     add_compile_options(/W4)
 endif()

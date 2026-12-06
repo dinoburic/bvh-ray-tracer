@@ -98,3 +98,24 @@ i zato je podrazumijevana vrijednost.
 
 Kad se svi dijelovi slike pomjeraju slično, kao pri okretu oko scene, kvadranti daju
 rezultat blizak punoj historiji. Veća korist se očekuje od odluke po manjim blokovima.
+
+# SIMD optimizacija AABB presjeka
+
+Za analizu automatske vektorizacije korišten je LLVM Clang 23.1.7 sa zastavicama `-O3 -march=native`. Analizom je utvrđeno da kompajler nije automatski vektorizovao ključni dio metode `aabb::hit`, zbog čega je implementirana ručna SIMD optimizacija.
+
+Korištenjem AVX2 intrinzičnih funkcija implementirana je metoda `hit_simd`, koja paralelno obrađuje presjek zrake sa sve tri ose AABB objekta. Originalna skalarna implementacija sačuvana je radi poređenja i obrade posebnih slučajeva.
+
+Ispravnost implementacije provjerena je poređenjem izlaznih renderovanih slika skalarne i SIMD verzije. Za iste ulazne parametre obje slike imale su identičan SHA256 hash:
+
+`B715FCB294535B0436243422FDCF8A3DFFED6484C66D30D58E4FE3035E9D698A`
+
+Performanse su mjerene na procesoru Intel Core i5-7200U @ 2.50 GHz, uz Clang Release konfiguraciju i pet ponavljanja po varijanti (deset za kontrolnu skalarnu verziju).
+
+| Varijanta | Medijana vremena |
+|---|---:|
+| Automatska vektorizacija | 52,2323 s |
+| Skalarna implementacija | 51,8305 s |
+| SIMD implementacija – prva verzija | 88,9060 s |
+| SIMD implementacija – unaprijeđena verzija | 57,4840 s |
+
+Unaprijeđena SIMD verzija bila je približno 35,3% brža od prve SIMD verzije, ali je i dalje bila sporija od skalarne implementacije. Time je potvrđeno da implementacija funkcionalno ispunjava zahtjev zadatka, ali nije ostvarila ubrzanje ukupnog vremena renderovanja na testiranom procesoru.
