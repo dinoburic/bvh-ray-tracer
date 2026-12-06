@@ -66,15 +66,21 @@ inline bool render_sequential(const camera& cam, const hittable& world,
 }
 
 
-// TODO Osoba 2 (OpenMP): split the rows between `threads` OpenMP threads, e.g.
-//     #pragma omp parallel for num_threads(threads) schedule(dynamic, 1)
-//     for (int j = 0; j < height; j++) cam.render_row(j, world, &image[size_t(j) * width], seed);
-// and compare schedule(static), schedule(dynamic, chunk), schedule(guided).
-// Guard the code with #ifdef _OPENMP so the project still builds without OpenMP (return false).
+// OpenMP over ROWS (as on branch PRS-ZD-01). Same image as the sequential version.
 inline bool render_openmp(const camera& cam, const hittable& world,
                           std::vector<color>& image, int threads, unsigned seed) {
+    // Colleague's version (branch PRS-ZD-01): rows, schedule chosen at run time with
+    // OMP_SCHEDULE (e.g. "static", "dynamic,1", "guided").
+#ifdef _OPENMP
+    const int width = cam.width(), height = cam.height();
+    #pragma omp parallel for num_threads(threads) schedule(runtime)
+    for (int j = 0; j < height; j++)
+        cam.render_row(j, world, &image[size_t(j) * width], seed);
+    return true;
+#else
     (void)cam; (void)world; (void)image; (void)threads; (void)seed;
     return false;
+#endif
 }
 
 
