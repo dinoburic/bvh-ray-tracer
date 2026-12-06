@@ -459,6 +459,12 @@ Thumbs.db
 Project/build/
 Project/output/
 
+# Benchmark results
+Project/benchmark_results
+
+# Generated OpenMP test outputs
+/Project/test_openmp/
+/Project/test_reprojection/
 # SIMD assignment - generated build and diagnostic files
 Project/build-clang-*/
 Project/clang-vectorization.txt

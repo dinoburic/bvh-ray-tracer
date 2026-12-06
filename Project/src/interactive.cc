@@ -60,6 +60,9 @@
 #include <string>
 #include <vector>
 
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 //----------------------------------------------------------------------------------------------
 // Settings
@@ -417,6 +420,36 @@ struct accumulator {
     }
 };
 
+static void render_rows_parallel(
+    const camera& cam,
+    const hittable& world,
+    accumulator& acc,
+    std::vector<unsigned char>& rgb,
+    int first_row,
+    int last_row,
+    int max_spp,
+    double clamp
+) {
+#ifdef _OPENMP
+    #pragma omp parallel for schedule(runtime)
+#endif
+    for (int j = first_row; j < last_row; j++) {
+        for (int i = 0; i < acc.width; i++) {
+            int k = j * acc.width + i;
+
+            if (acc.count[k] >= max_spp)
+                continue;
+
+            acc.sum[k] += clamp_sample(
+                cam.sample_pixel(i, j, world),
+                clamp
+            );
+
+            acc.count[k] += 1;
+            acc.pixel_to_bytes(k, &rgb[k * 3]);
+        }
+    }
+}
 
 //----------------------------------------------------------------------------------------------
 // Main
@@ -551,8 +584,16 @@ int main(int argc, char** argv) {
         }
     }
 
-    std::clog << width << "x" << height << ", depth " << s.depth << ", 1 thread, up to "
-              << s.max_spp << " spp";
+    int active_threads = 1;
+
+    #ifdef _OPENMP
+    active_threads = omp_get_max_threads();
+    #endif
+
+    std::clog << width << "x" << height
+            << ", depth " << s.depth
+            << ", " << active_threads << " thread(s), up to "
+            << s.max_spp << " spp";
     if (s.clamp > 0) std::clog << ", clamp " << s.clamp;
     if (s.reproject) {
         std::clog << ", reprojection (keep quadrant if motion <= " << s.keep_motion << " px";
@@ -609,18 +650,26 @@ int main(int argc, char** argv) {
             bool interrupted = false;
 
             while (next_row < height) {
-                int j = next_row++;
-                for (int i = 0; i < width; i++) {
-                    int k = j * width + i;
-                    if (acc.count[k] >= s.max_spp) continue;
-                    acc.sum[k]   += clamp_sample(cam.sample_pixel(i, j, world), s.clamp);
-                    acc.count[k] += 1;
-                    acc.pixel_to_bytes(k, &rgb[k * 3]);
-                }
+                // Process up to 16 rows in parallel.
+                const int last_row = std::min(next_row + 16, height);
 
-                if (s.window && (j % 16 == 15)) {
+                render_rows_parallel(
+                    cam, world, acc, rgb,
+                    next_row, last_row,
+                    s.max_spp, s.clamp
+                );
+
+                next_row = last_row;
+
+                // Keep GLFW and OpenGL operations on the main thread.
+                if (s.window) {
                     glfwPollEvents();
-                    if (camera_moved || view.should_close()) { interrupted = true; break; }
+
+                    if (camera_moved || view.should_close()) {
+                        interrupted = true;
+                        break;
+                    }
+
                     refresh_window();
                 }
             }
