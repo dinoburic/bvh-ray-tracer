@@ -43,6 +43,12 @@ if(OpenMP_CXX_FOUND)
     message(STATUS "OpenMP found: enabled")
 else()
     message(WARNING "OpenMP not found: building without OpenMP")
+endif()
+
+# std::thread (render mode "threads", Osoba 3). Needed for -pthread on Linux.
+find_package(Threads REQUIRED)
+target_link_libraries(raytracer PRIVATE Threads::Threads)
+
 # Clang automatic vectorization diagnostics
 if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
     target_compile_options(raytracer PRIVATE
@@ -107,9 +113,10 @@ if(BUILD_ANIMATION)
         src/camera.h
         src/color.h
         src/rtweekend.h
+        src/parallel_render.h
         src/external/stb_image_write.h
     )
-    target_link_libraries(interactive PRIVATE glfw OpenGL::GL)
+    target_link_libraries(interactive PRIVATE glfw OpenGL::GL Threads::Threads)
 
     if(OpenMP_CXX_FOUND)
         target_link_libraries(interactive PRIVATE OpenMP::OpenMP_CXX)
