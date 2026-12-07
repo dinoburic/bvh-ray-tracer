@@ -43,6 +43,7 @@ if(OpenMP_CXX_FOUND)
     message(STATUS "OpenMP found: enabled")
 else()
     message(WARNING "OpenMP not found: building without OpenMP")
+endif()
 # Clang automatic vectorization diagnostics
 if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
     target_compile_options(raytracer PRIVATE

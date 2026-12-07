@@ -262,30 +262,26 @@ poziva originalnu skalarnu verziju `hit_scalar`, koja ih ispravno obrađuje. Bez
 **Ispravnost.** Slike skalarne i SIMD verzije za iste parametre imaju identičan
 SHA-256 hash:
 
-`B715FCB294535B0436243422FDCF8A3DFFED6484C66D30D58E4FE3035E9D698A`
+`EF96F2DE5D15F042F5866522A7DC5AC09AA7B9A4746F7A588AE11C004A3CB216`
 
-**Rezultati.** Mjereno na Intel Core i5-7200U (2,50 GHz), Clang Release, finalna scena
-400×400, 100 uzoraka, dubina 20, jedna nit, pet ponavljanja po varijanti (deset za
-skalarnu verziju, u dva mjerenja):
+**Rezultati.** Mjereno na Intel Core i5-7200U (2,50 GHz), Clang Release, korištena je scena 7, rezolucija 1000×1000, 300 uzoraka po pikselu, maksimalna dubina zrake 20 i jedna nit. Obje verzije koristile su isto sjeme generatora slučajnih brojeva (seed=1);
 
-| Varijanta | Medijan vremena | U odnosu na skalarnu |
-|---|---:|---:|
-| Automatska vektorizacija | 52,23 s | +0,8 % |
-| Skalarna implementacija | **51,83 s** | — |
-| SIMD, prva verzija | 88,91 s | +71,5 % |
-| SIMD, unaprijeđena verzija | 57,48 s | +10,9 % |
+Skalarna implementacija
 
-: Vrijeme renderovanja sa skalarnim i SIMD testom presjeka s kutijom.
+821,00 s
 
-Unaprijeđena SIMD verzija je oko 35 % brža od prve, ali je i dalje oko 11 % sporija od
-skalarne. Razlozi su u veličini posla: po pozivu se računaju samo tri vrijednosti, a
-SIMD verzija prvo mora složiti podatke u registre, provjeriti posebne slučajeve i na
-kraju uraditi horizontalnu redukciju. Taj dodatni posao je veći od uštede. Skalarna
-verzija uz to često izađe već nakon prve ili druge ose, dok SIMD uvijek računa sve
-tri. Zbog toga `aabb::hit` i dalje poziva skalarnu verziju, a `hit_simd` ostaje u kodu
-za poređenje.
+Ručna SIMD (AVX2) implementacija
 
-Veće ubrzanje bi se moglo dobiti ako se isti test radi za četiri zrake ili četiri
-kutije odjednom (npr. BVH čvor s četiri djeteta čije su granice spremljene jedna do
-druge), jer bi tada sva četiri mjesta u registru radila koristan posao i ne bi
-trebala horizontalna redukcija.
+886,05 s
+
+Razlika
+
++65,05 s (+7,93 %)
+
+: Poređenje vremena renderovanja skalarne i SIMD implementacije na zahtjevnijoj sceni.
+
+SIMD implementacija je u ovom testu bila približno 7,93 % sporija od skalarne. Iako se tri ose obrađuju paralelno pomoću AVX2 instrukcija, dodatni trošak pakovanja podataka u registre, provjere posebnih slučajeva i horizontalne redukcije poništava potencijalnu uštedu. Dodatno, skalarna implementacija može prekinuti provjeru čim utvrdi da zraka ne prolazi kroz kutiju, dok SIMD implementacija obrađuje sve tri ose.
+
+Rezultati pokazuju da ručna vektorizacija ne garantuje ubrzanje, naročito kada se mali broj elemenata obrađuje jednom SIMD instrukcijom. Ipak, implementacija je funkcionalno ispravna i predstavlja osnovu za daljnje eksperimentisanje s vektorizacijom većeg broja zraka ili kutija istovremeno.
+
+Potrebno je napomenuti da su prikazana vremena rezultat jednog mjerenja po varijanti, pa ih treba posmatrati kao eksperimentalni rezultat, a ne kao medijan višestrukih pokretanja.
