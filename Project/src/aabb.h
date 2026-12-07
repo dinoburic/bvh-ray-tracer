@@ -198,7 +198,7 @@ class aabb {
 
 
     bool hit(const ray& r, interval ray_t) const {
-        return hit_scalar(r, ray_t);
+        return hit_simd(r, ray_t);
     }
 
     int longest_axis() const {
