@@ -49,7 +49,8 @@ Project/
 │                        parallel_render.h: sekvencijalno / OpenMP renderovanje)
 │   └── external/     <- stb_image.h
 ├── images/           <- earthmap.jpg (tekstura)
-├── tools/            <- benchmark.py (mjerenje), merge_results.py (spajanje rezultata svih računara),
+├── tools/            <- benchmark_raytracer.py i benchmark_interactive.py (mjerenje),
+│                        merge_results.py (spajanje rezultata svih računara),
 │                        benchmark_omp_vs_threads.py (isključena, vidi OpenMP vs. std::thread)
 ├── benchmarks/       <- results/*.csv: rezultati mjerenja sa svakog računara
 └── output/           <- renderovane slike
@@ -339,15 +340,30 @@ podjele posla. Ovo je urađeno kao zajednički temelj (osoba 1):
 Iz foldera `Project/`, nakon Release builda (`python` umjesto `python3` na Windowsu):
 
 ```
-python3 tools/benchmark.py --quick              # provjera da sve radi (~1 min), rezultat ne commitati
-python3 tools/benchmark.py                      # pravo mjerenje: 400x400, 100 spp, dubina 20, 3 ponavljanja
-python3 tools/benchmark.py --variant simd --build build-simd   # SIMD build, poseban build folder
+# raytracer
+python3 tools/benchmark_raytracer.py --quick       # provjera da sve radi (~1 min), rezultat ne commitati
+python3 tools/benchmark_raytracer.py               # pravo mjerenje: 400x400, 100 spp, dubina 20, 3 ponavljanja
+python3 tools/benchmark_raytracer.py --variant simd --build build-simd   # SIMD build, poseban build folder
+
+# interactive (bez prozora)
+python3 tools/benchmark_interactive.py --quick     # provjera da sve radi, rezultat ne commitati
+python3 tools/benchmark_interactive.py             # pravo mjerenje: 400x400, do 50 spp, dubina 10, 5 ponavljanja
 ```
 
-Skripta zapiše procesor, jezgre, OS i kompajler, pokrene sve načine za 1, 2, 4, ... niti i
-sve logičke jezgre, uporedi svaku sliku sa sekvencijalnom (`identical` ili RMSE) i upiše
-rezultat u `benchmarks/results/<procesor>_<varijanta>_<datum>.csv`. Taj CSV se commituje.
-Na kraju `python3 tools/merge_results.py` spoji sve CSV-ove u `benchmarks/summary.md`.
+Obje skripte zapišu procesor, jezgre, OS, kompajler, tip builda i OpenMP zastavicu, pokrenu
+`sequential` i `openmp` za 1, 2, 4, ... niti i sve logičke jezgre, uzmu medijan ponavljanja i
+izračunaju ubrzanje u odnosu na `sequential`. OpenMP raspored postavljaju same (`--schedule`,
+podrazumijevano `dynamic,1`) i upisuju ga u CSV. Rezultat upišu u `benchmarks/results/`:
+
+- `benchmark_raytracer.py`: vrijeme renderovanja jedne slike; svaku paralelnu sliku uporedi sa
+  sekvencijalnom (`identical` ili RMSE). CSV: `<procesor>_<varijanta>_<datum>.csv`.
+- `benchmark_interactive.py`: vrijeme akumulacije do `--spp` uzoraka po pikselu. Provjeri da je
+  OpenMP stvarno radio s traženim brojem niti. Slika se ne poredi, jer interactive nema sjeme
+  po redu.
+  CSV: `<procesor>_<varijanta>_interactive_<datum>.csv`.
+
+Ti CSV-ovi se commituju. Na kraju `python3 tools/merge_results.py` spoji sve CSV-ove u
+`benchmarks/summary.md`, s posebnim dijelom za raytracer i za interactive.
 Laptop treba biti na punjaču, u režimu visokih performansi, s ugašenim ostalim programima.
 
 ### Računari i šta to znači za build
@@ -404,7 +420,7 @@ set OMP_SCHEDULE=dynamic,1
 
 ### Python benchmark scripts
 
-Both scripts use the Python standard library and should be run after building the Release executables.
+Both scripts use the Python standard library and should be run from the `Project` folder after building the Release executables.
 
 **`benchmark_openmp.py` — scheduling benchmark**
 
@@ -414,20 +430,20 @@ Runs a sequential baseline and then tests `static`, `dynamic`, and `guided` sche
 python benchmark_openmp.py --scene 10 --width 400 --spp 50 --depth 10 --threads 4 --repeats 3 --chunks 1 4 16 64 --output-dir benchmark_results/retest_openmp
 ```
 
-**`benchmark_interactive.py` — thread scaling benchmark**
+**`tools/benchmark_interactive.py` — thread scaling benchmark**
 
-Runs the interactive renderer with `--no-window` using different `OMP_NUM_THREADS` values and a fixed schedule. It repeats each run, reads the `Reached N spp in X s` timing, and calculates speedup and efficiency relative to one thread. The timing includes progressive rendering work but excludes scene construction.
+Runs the interactive renderer with `--no-window` in `sequential` mode and in `openmp` mode with different `OMP_NUM_THREADS` values and a fixed schedule (`OMP_SCHEDULE`). It repeats each run, reads the `Reached N spp in X s` timing, takes the median and calculates speedup and efficiency relative to `--mode sequential`. The timing includes progressive rendering work but excludes scene construction. It writes the same kind of CSV as `tools/benchmark_raytracer.py` to `benchmarks/results/`, so `tools/merge_results.py` includes it (see [Mjerenje na svom računaru](#mjerenje-na-svom-računaru)).
 
 ```cmd
-python benchmark_interactive.py --width 400 --depth 10 --spp 50 --threads 1 2 4 8 --repeats 5 --schedule guided,1 --out benchmark_results/retest_interactive
+python tools/benchmark_interactive.py --width 400 --depth 10 --spp 50 --threads 1,2,4,8 --repeats 5 --schedule guided,1
 ```
 
-Both scripts write:
+`benchmark_openmp.py` writes:
 
 - **`raw_results.csv`:** Each individual run and its measured time.
 - **`summary.csv`:** Statistics per configuration (mean, median, min/max, speedup, efficiency).
 
-The interactive script also saves rendered images in run-specific folders under `images/`. The scripts measure **performance**, not image correctness.
+It measures **performance**, not image correctness.
 
 ### Benchmark results
 
@@ -442,7 +458,7 @@ The interactive script also saves rendered images in run-specific folders under 
 
 Best measured configuration: **`guided,1` — 3.2419 s, 2.92× speedup** over the sequential baseline. Results may vary between runs and machines.
 
-**Interactive renderer:** 400 × 400, depth 10, 50 spp, `guided,1`; 5 runs per thread count. Measured with the earlier version (a parallel loop for every 16 rows); with the current version OpenMP is as fast as the hand-written `std::thread` version, see [OpenMP vs. std::thread](#openmp-vs-stdthread).
+**Interactive renderer:** 400 × 400, depth 10, 50 spp, `guided,1`; 5 runs per thread count. Measured with the earlier OpenMP version (a parallel loop for every 16 rows) and the earlier version of `benchmark_interactive.py` (speedup relative to one OpenMP thread); with the current version OpenMP is as fast as the hand-written `std::thread` version, see [OpenMP vs. std::thread](#openmp-vs-stdthread).
 
 | Threads |    Mean time |   Speedup | Efficiency |
 | ------: | -----------: | --------: | ---------: |
