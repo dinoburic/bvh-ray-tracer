@@ -45,7 +45,8 @@ else()
     message(WARNING "OpenMP not found: building without OpenMP")
 endif()
 
-# std::thread (render mode "threads", Osoba 3). Needed for -pthread on Linux.
+# std::thread (render mode "threads", Osoba 3; also animation and interactive). Needed for
+# -pthread on Linux.
 find_package(Threads REQUIRED)
 target_link_libraries(raytracer PRIVATE Threads::Threads)
 
@@ -75,7 +76,6 @@ if(BUILD_ANIMATION)
     cmake_minimum_required(VERSION 3.14)   # FetchContent_MakeAvailable
 
     find_package(OpenGL REQUIRED)
-    find_package(Threads REQUIRED)
     find_package(glfw3 3.3 QUIET)
 
     if(NOT glfw3_FOUND)
@@ -106,6 +106,7 @@ if(BUILD_ANIMATION)
     target_link_libraries(animation PRIVATE glfw OpenGL::GL Threads::Threads)
 
     # Interactive viewer with temporal (progressive) accumulation and reprojection.
+    # --mode openmp (OpenMP, if found), threads (std::thread) or sequential.
     add_executable(interactive
         src/interactive.cc
         src/gl_display.h
