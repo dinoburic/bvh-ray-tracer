@@ -46,11 +46,12 @@ Path tracer u C++-u, rađen prema knjizi _Ray Tracing: The Next Week_ (Peter Shi
 Project/
 ├── CMakeLists.txt
 ├── src/              <- main.cc, animation.cc, interactive.cc i .h fajlovi (scenes.h: finalna scena, gl_display.h: GLFW prozor,
-│                        parallel_render.h: sekvencijalno / OpenMP / std::thread renderovanje)
+│                        parallel_render.h: sekvencijalno / OpenMP renderovanje)
 │   └── external/     <- stb_image.h
 ├── images/           <- earthmap.jpg (tekstura)
-├── tools/            <- benchmark.py (mjerenje), merge_results.py (spajanje rezultata svih računara),
-│                        benchmark_threads.py (rasporedi std::thread), benchmark_omp_vs_threads.py (OpenMP vs std::thread)
+├── tools/            <- benchmark_raytracer.py i benchmark_interactive.py (mjerenje),
+│                        merge_results.py (spajanje rezultata svih računara),
+│                        benchmark_omp_vs_threads.py (isključena, vidi OpenMP vs. std::thread)
 ├── benchmarks/       <- results/*.csv: rezultati mjerenja sa svakog računara
 └── output/           <- renderovane slike
 ```
@@ -103,13 +104,10 @@ Bez opcija se renderuje finalna scena 400×400, 1000 uzoraka, dubina 20. Opcije 
 | ------------------------------------- | ---------------------------------------------------------- | ----------------- |
 | `--scene N`                           | scena, vidi [Odabir scene](#odabir-scene)                  | 10                |
 | `--width W` / `--spp N` / `--depth D` | širina, uzorci po pikselu, dubina zrake                    | vrijednosti scene |
-| `--mode M`                            | `sequential`, `openmp` ili `threads`                       | `sequential`      |
-| `--threads T`                         | broj niti za `openmp` / `threads`, 0 = sve                 | 1                 |
+| `--mode M`                            | `sequential` ili `openmp`                                  | `sequential`      |
+| `--threads T`                         | broj OpenMP niti, 0 = sve                                  | 1                 |
 | `--seed S`                            | sjeme slučajnih brojeva uzoraka (scena ostaje ista)        | 0                 |
 | `--out FILE`                          | PPM u datoteku; `-` = standardni izlaz, `none` = bez slike | `-`               |
-| `--schedule S`                        | `threads`: `static`, `dynamic` ili `guided`, opciono `,chunk` | `dynamic,1`    |
-| `--tiles N`                           | `threads`: pločice N×N umjesto redova                      | 0 (redovi)        |
-| `--stats`                             | `threads`: ispiši koliko je posla uradila svaka nit        | —                 |
 
 Za `openmp` se raspored bira varijablom okruženja `OMP_SCHEDULE` (npr. `dynamic,1`).
 
@@ -207,7 +205,7 @@ Savjeti:
 - **Manje frejmova skraćuje vrijeme:** `--frames 48 --fps 16` daje isti krug kamere za 2/3 vremena, ali je kretanje malo manje glatko.
 - **Dugi render bez prozora:** dodaj `--no-window`. Frejmovi se snimaju jedan po jedan, pa se prekidom ne gube već gotovi.
 
-**Napomena:** svaka nit ima svoj generator slučajnih brojeva (`rtw_generator()` u `rtweekend.h`), pa i `raytracer` i `interactive` mogu raditi na više niti (vidi [OpenMP](#openmp-parallel-rendering) i [std::thread](#stdthread-renderovanje-osoba-3)). `raytracer` je sekvencijalan samo uz `--mode sequential` (podrazumijevano).
+**Napomena:** svaka nit ima svoj generator slučajnih brojeva (`rtw_generator()` u `rtweekend.h`), pa i `raytracer` i `interactive` mogu raditi na više niti (vidi [OpenMP](#openmp-parallel-rendering)). `raytracer` je sekvencijalan samo uz `--mode sequential` (podrazumijevano).
 
 ## Interaktivni pregled s vremenskom akumulacijom (GLFW)
 
@@ -215,11 +213,10 @@ Program `interactive` prikazuje finalnu scenu u prozoru u kojem se kamera pomjer
 
 Prolaz se može renderovati na više niti (`--mode`):
 
-- **`openmp`** (podrazumijevano ako je build s OpenMP-om): cijeli prolaz je **jedan** `#pragma omp parallel for`, pa se niti sreću samo na kraju prolaza. OpenMP nit 0 je glavna nit; ona nakon svojih redova opslužuje prozor, najviše `--refresh-hz` puta u sekundi. Broj niti: `OMP_NUM_THREADS`, raspored: `OMP_SCHEDULE`.
-- **`threads`**: radne `std::thread` niti renderuju, a glavna nit samo opslužuje prozor (vidi [std::thread](#stdthread-renderovanje-osoba-3)).
+- **`openmp`** (podrazumijevano ako je build s OpenMP-om): cijeli prolaz je **jedan** `#pragma omp parallel for`, pa se niti sreću samo na kraju prolaza. OpenMP nit 0 je glavna nit; ona nakon svojih redova opslužuje prozor, najviše `--refresh-hz` puta u sekundi. Broj niti: `OMP_NUM_THREADS`, raspored: `OMP_SCHEDULE` (ako nije postavljen, `dynamic,1`).
 - **`sequential`**: ista petlja kao `openmp`, ali na jednoj niti.
 
-U svim načinima se GLFW i OpenGL pozivaju samo iz glavne niti, a pomjeranje kamere usred prolaza zaustavi prolaz, uradi reprojekciju i pokrene novi.
+U oba načina se GLFW i OpenGL pozivaju samo iz glavne niti, a pomjeranje kamere usred prolaza zaustavi prolaz, uradi reprojekciju i pokrene novi.
 
 Build je isti kao za animaciju (`cmake --build build/Release`). Pokretanje iz foldera `Project/`:
 
@@ -255,10 +252,7 @@ U naslovu prozora piše koliko uzoraka ima najmanje konvergiran piksel, koliko j
 | `--move-test DEG`  | uz `--no-window`: nakon akumulacije okreni kameru za DEG stepeni, reprojektuj, ispiši pomak po kvadrantima i snimi slike                                 | —               |
 | `--out DIR`        | folder za snimljene slike                                                                                                                                | `output`        |
 | `--no-window`      | bez prozora: akumulira do `--max-spp` s početnog pogleda, ispiše vremena, snimi PNG i izađe                                                              | —               |
-| `--mode M`         | `openmp`, `threads` ili `sequential` (vidi gore)                                                                                                         | `openmp` ako postoji, inače `sequential` |
-| `--threads T`      | `threads`: broj radnih niti, 0 = sve                                                                                                                     | 0               |
-| `--schedule S`     | `threads`: `static`, `dynamic` ili `guided`, opciono `,chunk`                                                                                            | `dynamic,1`     |
-| `--tiles N`        | `threads`: pločice N×N umjesto redova                                                                                                                    | 0 (redovi)      |
+| `--mode M`         | `openmp` ili `sequential` (vidi gore)                                                                                                                    | `openmp` ako postoji, inače `sequential` |
 | `--refresh-hz N`   | koliko puta u sekundi se prozor najviše osvježava dok traje renderovanje                                                                                 | 30              |
 
 ### Reprojekcija pomoću motion vektora i odluka po kvadrantima
@@ -338,7 +332,7 @@ podjele posla. Ovo je urađeno kao zajednički temelj (osoba 1):
 - **Slučajni brojevi:** svaka nit ima svoj `std::mt19937` (`rtweekend.h`). `std::rand()` nije bezbjedan za više niti i daje **različite brojeve na MSVC-u i clang/gcc-u**, pa bi i5-7200U (MSVC) imao drugačiju scenu od ostalih. `mt19937` je isti na svim kompajlerima, pa je scena ista na sva četiri računara. (Zbog toga se visine kutija i položaj malih sfera razlikuju od slika iz ranijih izvještaja; sekvencijalno vrijeme je ostalo isto, oko 3,3 s za 300×300, 50 spp, dubina 20 na Apple M5.)
 - **`hit_record::mat`** je običan pokazivač (`const material*`), a ne `shared_ptr`, pa kopiranje pogotka ne mijenja zajednički brojač referenci (atomska operacija koja usporava niti).
 - **`camera::render_row(j, world, out, seed)`** renderuje jedan red slike. Prije reda se generator niti postavi na sjeme koje zavisi samo od reda, pa **ispravna paralelna verzija daje bit po bit istu sliku kao sekvencijalna**, bez obzira koja nit renderuje koji red. Funkcija ne dira ništa zajedničko, pa je više niti smije zvati istovremeno.
-- **`src/parallel_render.h`** je jedino mjesto gdje se slika dijeli među nitima. `render_sequential` je urađen, `render_openmp` (osoba 2) i `render_threads` (osoba 3) također. Način koji nije dostupan vraća `false`, a tada `raytracer` izlazi s kodom 3. **Oblik ovih funkcija se ne mijenja bez dogovora.** (`render_threads` i `render_image` su dobili samo dodatni parametar `thread_schedule` s podrazumijevanom vrijednošću, pa stari pozivi rade kao prije.)
+- **`src/parallel_render.h`** je jedino mjesto gdje se slika dijeli među nitima. Sadrži `render_sequential` i `render_openmp` (osoba 2). Ručna verzija sa `std::thread` (osoba 3) je izmjerena i uklonjena, vidi [OpenMP vs. std::thread](#openmp-vs-stdthread). Način koji nije dostupan (`openmp` u buildu bez OpenMP-a) vraća `false`, a tada `raytracer` izlazi s kodom 3. **Oblik ovih funkcija se ne mijenja bez dogovora.**
 - SIMD (osoba 4) ubrzava posao unutar `render_row` (npr. `aabb::hit`, oko 25 % vremena), uključuje se pri buildu i kombinuje se s oba načina.
 
 ### Mjerenje na svom računaru
@@ -346,15 +340,30 @@ podjele posla. Ovo je urađeno kao zajednički temelj (osoba 1):
 Iz foldera `Project/`, nakon Release builda (`python` umjesto `python3` na Windowsu):
 
 ```
-python3 tools/benchmark.py --quick              # provjera da sve radi (~1 min), rezultat ne commitati
-python3 tools/benchmark.py                      # pravo mjerenje: 400x400, 100 spp, dubina 20, 3 ponavljanja
-python3 tools/benchmark.py --variant simd --build build-simd   # SIMD build, poseban build folder
+# raytracer
+python3 tools/benchmark_raytracer.py --quick       # provjera da sve radi (~1 min), rezultat ne commitati
+python3 tools/benchmark_raytracer.py               # pravo mjerenje: 400x400, 100 spp, dubina 20, 3 ponavljanja
+python3 tools/benchmark_raytracer.py --variant simd --build build-simd   # SIMD build, poseban build folder
+
+# interactive (bez prozora)
+python3 tools/benchmark_interactive.py --quick     # provjera da sve radi, rezultat ne commitati
+python3 tools/benchmark_interactive.py             # pravo mjerenje: 400x400, do 50 spp, dubina 10, 5 ponavljanja
 ```
 
-Skripta zapiše procesor, jezgre, OS i kompajler, pokrene sve načine za 1, 2, 4, ... niti i
-sve logičke jezgre, uporedi svaku sliku sa sekvencijalnom (`identical` ili RMSE) i upiše
-rezultat u `benchmarks/results/<procesor>_<varijanta>_<datum>.csv`. Taj CSV se commituje.
-Na kraju `python3 tools/merge_results.py` spoji sve CSV-ove u `benchmarks/summary.md`.
+Obje skripte zapišu procesor, jezgre, OS, kompajler, tip builda i OpenMP zastavicu, pokrenu
+`sequential` i `openmp` za 1, 2, 4, ... niti i sve logičke jezgre, uzmu medijan ponavljanja i
+izračunaju ubrzanje u odnosu na `sequential`. OpenMP raspored postavljaju same (`--schedule`,
+podrazumijevano `dynamic,1`) i upisuju ga u CSV. Rezultat upišu u `benchmarks/results/`:
+
+- `benchmark_raytracer.py`: vrijeme renderovanja jedne slike; svaku paralelnu sliku uporedi sa
+  sekvencijalnom (`identical` ili RMSE). CSV: `<procesor>_<varijanta>_<datum>.csv`.
+- `benchmark_interactive.py`: vrijeme akumulacije do `--spp` uzoraka po pikselu. Provjeri da je
+  OpenMP stvarno radio s traženim brojem niti. Slika se ne poredi, jer interactive nema sjeme
+  po redu.
+  CSV: `<procesor>_<varijanta>_interactive_<datum>.csv`.
+
+Ti CSV-ovi se commituju. Na kraju `python3 tools/merge_results.py` spoji sve CSV-ove u
+`benchmarks/summary.md`, s posebnim dijelom za raytracer i za interactive.
 Laptop treba biti na punjaču, u režimu visokih performansi, s ugašenim ostalim programima.
 
 ### Računari i šta to znači za build
@@ -381,7 +390,7 @@ OpenMP is used to speed up both the offline `raytracer` and the progressive `int
 
 - **Offline renderer:** `#pragma omp parallel for` processes independent image rows. `--threads N` selects the thread count, while `schedule(runtime)` allows `static`, `dynamic`, or `guided` scheduling through `OMP_SCHEDULE`. Deterministic per-row random seeds allow output comparison with sequential rendering.
 - **Interactive renderer:** One `#pragma omp parallel for` covers the whole pass (one sample per pixel), so the threads meet only once, at the end of the pass. OpenMP thread 0 is the main thread: after each of its own rows it services GLFW events and redraws the window, at most `--refresh-hz` times per second (default 30). A camera move stops the pass (the other threads skip their remaining rows), the image is reprojected and a new pass starts. Each thread updates separate pixels; the displayed image is written under a mutex. Use `OMP_NUM_THREADS` to set the thread count and `OMP_SCHEDULE` for the schedule. Random sampling may vary between schedules.
-  (An earlier version started a parallel loop for every 16 rows; the barrier after every batch made it about 5 % slower than the `std::thread` version with `dynamic,1`, see [Comparison with std::thread](#comparison-with-stdthread).)
+  (An earlier version started a parallel loop for every 16 rows; the barrier after every batch made it about 5 % slower than the hand-written `std::thread` version with `dynamic,1`, see [OpenMP vs. std::thread](#openmp-vs-stdthread).)
 - **CMake:** `find_package(OpenMP)` detects OpenMP and links `OpenMP::OpenMP_CXX` to both targets when available. The code also supports builds without OpenMP.
 
 ### Build and run (Windows CMD)
@@ -411,7 +420,7 @@ set OMP_SCHEDULE=dynamic,1
 
 ### Python benchmark scripts
 
-Both scripts use the Python standard library and should be run after building the Release executables.
+Both scripts use the Python standard library and should be run from the `Project` folder after building the Release executables.
 
 **`benchmark_openmp.py` — scheduling benchmark**
 
@@ -421,20 +430,20 @@ Runs a sequential baseline and then tests `static`, `dynamic`, and `guided` sche
 python benchmark_openmp.py --scene 10 --width 400 --spp 50 --depth 10 --threads 4 --repeats 3 --chunks 1 4 16 64 --output-dir benchmark_results/retest_openmp
 ```
 
-**`benchmark_interactive.py` — thread scaling benchmark**
+**`tools/benchmark_interactive.py` — thread scaling benchmark**
 
-Runs the interactive renderer with `--no-window` using different `OMP_NUM_THREADS` values and a fixed schedule. It repeats each run, reads the `Reached N spp in X s` timing, and calculates speedup and efficiency relative to one thread. The timing includes progressive rendering work but excludes scene construction.
+Runs the interactive renderer with `--no-window` in `sequential` mode and in `openmp` mode with different `OMP_NUM_THREADS` values and a fixed schedule (`OMP_SCHEDULE`). It repeats each run, reads the `Reached N spp in X s` timing, takes the median and calculates speedup and efficiency relative to `--mode sequential`. The timing includes progressive rendering work but excludes scene construction. It writes the same kind of CSV as `tools/benchmark_raytracer.py` to `benchmarks/results/`, so `tools/merge_results.py` includes it (see [Mjerenje na svom računaru](#mjerenje-na-svom-računaru)).
 
 ```cmd
-python benchmark_interactive.py --width 400 --depth 10 --spp 50 --threads 1 2 4 8 --repeats 5 --schedule guided,1 --out benchmark_results/retest_interactive
+python tools/benchmark_interactive.py --width 400 --depth 10 --spp 50 --threads 1,2,4,8 --repeats 5 --schedule guided,1
 ```
 
-Both scripts write:
+`benchmark_openmp.py` writes:
 
 - **`raw_results.csv`:** Each individual run and its measured time.
 - **`summary.csv`:** Statistics per configuration (mean, median, min/max, speedup, efficiency).
 
-The interactive script also saves rendered images in run-specific folders under `images/`. The scripts measure **performance**, not image correctness.
+It measures **performance**, not image correctness.
 
 ### Benchmark results
 
@@ -449,7 +458,7 @@ The interactive script also saves rendered images in run-specific folders under 
 
 Best measured configuration: **`guided,1` — 3.2419 s, 2.92× speedup** over the sequential baseline. Results may vary between runs and machines.
 
-**Interactive renderer:** 400 × 400, depth 10, 50 spp, `guided,1`; 5 runs per thread count. Measured with the earlier version (a parallel loop for every 16 rows); for the current version see [Comparison with std::thread](#comparison-with-stdthread).
+**Interactive renderer:** 400 × 400, depth 10, 50 spp, `guided,1`; 5 runs per thread count. Measured with the earlier OpenMP version (a parallel loop for every 16 rows) and the earlier version of `benchmark_interactive.py` (speedup relative to one OpenMP thread); with the current version OpenMP is as fast as the hand-written `std::thread` version, see [OpenMP vs. std::thread](#openmp-vs-stdthread).
 
 | Threads |    Mean time |   Speedup | Efficiency |
 | ------: | -----------: | --------: | ---------: |
@@ -464,80 +473,23 @@ Best measured configuration: **`guided,1` — 3.2419 s, 2.92× speedup** over th
 - **Interactive window:** Camera movement in the middle of a pass, saving a PNG and closing the window work with eight OpenMP threads (one parallel region per pass).
 - **Reprojection:** `--move-test 10 --after-spp 4 --no-window` completed successfully; the 10-degree camera orbit reprojection took **12.25 ms**, and output images were saved.
 
----
+### OpenMP vs. std::thread
 
-## std::thread renderovanje (osoba 3)
+Uz OpenMP je napravljena i izmjerena i ručna paralelizacija sa `std::thread` (osoba 3):
+statička, dinamička i guided podjela posla, po redovima i po pločicama, u `raytracer`-u i u
+`interactive`-u. Testiranjem je provjereno da je **OpenMP jednako brz ili brži** (razlike su u
+granicama šuma), a traži znatno manje koda, pa je zadržan samo OpenMP i ručna verzija je
+uklonjena iz koda.
 
-Ručne niti (`std::thread`), bez OpenMP-a. Kod je u `src/parallel_render.h` (`work_queue`,
-`thread_runner`, `render_threads`), polazna tačka je bio `render_worker` iz `animation.cc`.
+- Rezultati: `benchmarks/results/*_omp-vs-threads*_20261212-195524.csv` (`raytracer`) i
+  `*_omp-vs-threads*_20261212-184324.csv` (`interactive`). Skripta kojom su dobijeni,
+  `tools/benchmark_omp_vs_threads.py`, je zakomentarisana, jer `--mode threads` više ne postoji.
+- **Redovi, a ne pločice:** OpenMP dijeli sliku po redovima. Podjela na pločice je izmjerena
+  na ručnoj verziji i bila je sporija od podjele po redovima (`dynamic,1`, 8 niti, 400×400,
+  50 spp, dubina 10, i5-1135G7: redovi 3,58 s, pločice 16×16 4,08 s, pločice 32×32 4,57 s),
+  vidi `benchmarks/results/*_threads-schedules_20261207-013209.csv`.
 
-**Jedinice posla:** redovi (podrazumijevano) ili pločice `N×N` piksela (`--tiles N`).
-
-**Podjela posla (`--schedule`):**
-
-| Raspored    | Kako nit dobija posao                                                                                     |
-| ----------- | --------------------------------------------------------------------------------------------------------- |
-| `static`    | nit k unaprijed dobije jedan neprekinut blok `[k·n/T, (k+1)·n/T)`, bez ikakve komunikacije među nitima      |
-| `static,c`  | blokovi od `c` jedinica dijele se kružno (nit k dobija blokove k, k+T, k+2T, ...)                          |
-| `dynamic,c` | zajednički `std::atomic<int>` brojač, nit koja završi uzme sljedećih `c` jedinica (`fetch_add`)            |
-| `guided,c`  | kao dynamic, ali veličina uzimanja je `ceil(preostalo / T)`, najmanje `c`; uzima se `compare_exchange` petljom |
-
-Redovi daju **bit po bit istu sliku kao sekvencijalna verzija** (sjeme po redu). Pločice imaju
-sjeme po pločici, pa daju istu sliku za svaki broj niti i svaki raspored, ali se od slike po
-redovima razlikuju u šumu (statistički je isti).
-
-```cmd
-:: raytracer
-.\build\Release\raytracer.exe --scene 10 --mode threads --threads 8 --schedule dynamic,1 --out none
-.\build\Release\raytracer.exe --scene 10 --mode threads --threads 8 --schedule guided,4 --tiles 32 --stats --out none
-
-:: interactive: radne niti renderuju, glavna nit samo opslužuje GLFW prozor
-.\build\Release\interactive.exe --mode threads --threads 8 --schedule dynamic,1
-```
-
-`--stats` ispiše za svaku nit koliko je jedinica uradila i kada je ostala bez posla, pa se
-vidi neravnoteža (kod `static` prva nit završi nakon nekoliko % vremena, jer su gornji redovi
-nebo i skoro ništa ne koštaju).
-
-**interactive `--mode threads`:** jedan prolaz (jedan uzorak po pikselu) renderuju radne
-niti. Glavna nit čeka događaje (`glfwWaitEventsTimeout`), prikazuje sliku dok se puni i
-odmah reaguje na pomjeranje kamere: zaustavi niti (`cancel`), uradi reprojekciju i pokrene
-novi prolaz. Zadnja nit koja završi prolaz probudi glavnu nit sa `glfwPostEmptyEvent()`.
-GLFW i OpenGL se pozivaju samo iz glavne niti. Bez `--mode` interactive koristi OpenMP (ako
-je uključen).
-
-**Poređenje rasporeda:** `python tools/benchmark_threads.py` (sve kombinacije rasporeda,
-redova/pločica i broja niti, provjera slike, CSV u `benchmarks/results/`).
-
-### Comparison with std::thread
-
-`python tools/benchmark_omp_vs_threads.py` pokreće OpenMP i `std::thread` s istim rasporedom,
-brojem niti i slikom, naizmjenično, i za svako poređenje upiše presudu (`openmp faster`,
-`threads faster` ili `same (within noise)`). Prije mjerenja provjeri da je laptop na punjaču
-i da nije uključena štednja energije (inače stane, osim uz `--force`).
-
-```cmd
-python tools/benchmark_omp_vs_threads.py
-python tools/benchmark_omp_vs_threads.py --programs interactive --threads 1,2,4,8 --repeats 7
-```
-
-Rezultati na Intel Core i5-1135G7 (4 jezgre / 8 niti), 400×400, 50 spp, dubina 10, 8 niti,
-na punjaču, režim „best performance”:
-
-| Program | Raspored | OpenMP | std::thread | Presuda |
-|---|---|---|---|---|
-| raytracer | `static` | 5,52 s | 5,44 s | isto |
-| raytracer | `dynamic,1` | 4,01 s | 3,98 s | isto |
-| raytracer | `guided,1` | 3,99 s | 3,97 s | isto |
-| interactive, stara OpenMP verzija (blokovi od 16 redova) | `dynamic,1` | 5,10 s | 4,84 s | `std::thread` 5 % brži |
-| interactive, jedan `omp parallel` po prolazu | `dynamic,1` | 4,25 s | 4,25 s | isto |
-| interactive, jedan `omp parallel` po prolazu | `guided,1` | 4,29 s | 4,30 s | isto |
-
-Raytracer je mjeren s 5, a interactive sa 7 ponavljanja (medijan). Mjerenja interactive su
-iz različitih pokretanja, pa se porede OpenMP i `std::thread` unutar istog reda, a ne
-apsolutna vremena između redova. S istim dizajnom (bez barijere svakih 16 redova) OpenMP i
-ručne niti su jednako brzi. `static` se ne preporučuje ni u jednoj verziji: gornji redovi su
-nebo, pa niti s tim redovima brzo završe i čekaju.
+Opravdanje i šire obrazloženje nalaze se u izvještaju **Checkpoint DINO DODATI** u folderu `docs/`.
 
 ### macOS
 
