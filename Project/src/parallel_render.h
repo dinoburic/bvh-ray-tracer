@@ -7,7 +7,7 @@
 // work: for every row j it calls cam.render_row(j, world, &image[j * width], seed). Rows are
 // independent and render_row() is thread-safe, so a variant only decides WHICH thread renders
 // WHICH row. Because every row seeds its own random numbers, every correct variant produces
-// exactly the same image as the sequential one; tools/benchmark.py checks this.
+// exactly the same image as the sequential one; tools/benchmark_raytracer.py checks this.
 //
 //   render_sequential  - one thread, row after row (the baseline)
 //   render_openmp      - OpenMP, rows split by OMP_SCHEDULE
