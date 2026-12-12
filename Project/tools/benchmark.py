@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """
-Benchmark of the raytracer for Checkpoint 4 (sequential vs. OpenMP vs. std::thread, + SIMD).
+Benchmark of the raytracer for Checkpoint 4 (sequential vs. OpenMP, + SIMD).
 
 Everybody runs THIS script on their own computer, with the same settings, and commits the CSV
 it writes to benchmarks/results/. tools/merge_results.py then joins the CSVs of all computers.
 
 What it does:
   1. Writes down the computer: CPU, cores, OS, compiler, build type.
-  2. Runs raytracer for every mode (sequential, openmp, threads) and every thread count,
+  2. Runs raytracer for every mode (sequential, openmp) and every thread count,
      several times, and takes the median render time (scene + BVH building is not counted).
   3. Checks that every parallel image is EXACTLY the same as the sequential image of the same
      build (every row has its own random seed, so a correct parallel render must give the same
@@ -20,7 +20,7 @@ Examples (run from the Project folder, after building in Release):
   python3 tools/benchmark.py                         # default measurement (about 10-30 min)
   python3 tools/benchmark.py --quick                 # small test that everything works (~1 min)
   python3 tools/benchmark.py --variant simd --build build-simd
-  python3 tools/benchmark.py --modes sequential,openmp --threads 1,2,4,8
+  python3 tools/benchmark.py --modes openmp --threads 1,2,4,8
 """
 
 import argparse
@@ -39,7 +39,7 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROJECT = os.path.dirname(HERE)
-NOT_IMPLEMENTED = 3   # exit code of raytracer for a mode that does not exist yet
+NOT_IMPLEMENTED = 3   # exit code of raytracer for a mode that is not available (no OpenMP)
 
 
 # ------------------------------------------------------------------------------------------
@@ -148,7 +148,7 @@ def run_once(exe, args, mode, threads, out_path):
            "--threads", str(threads), "--out", out_path or "none"]
     p = subprocess.run(cmd, capture_output=True, text=True, cwd=PROJECT)
     if p.returncode == NOT_IMPLEMENTED:
-        return None, "not implemented"
+        return None, "not available"
     if p.returncode != 0:
         raise RuntimeError("raytracer failed (%d): %s\n%s" % (p.returncode, " ".join(cmd), p.stderr))
     m = re.search(r"RESULT .*render_s=([0-9.]+)", p.stderr)
@@ -194,7 +194,7 @@ def main():
     ap.add_argument("--build", default=None, help="CMake build folder (default: build/Release, build)")
     ap.add_argument("--config", default="Release", help="configuration subfolder for Visual Studio builds")
     ap.add_argument("--variant", default="scalar", help="label of this build, e.g. scalar or simd")
-    ap.add_argument("--modes", default="sequential,openmp,threads")
+    ap.add_argument("--modes", default="sequential,openmp")
     ap.add_argument("--threads", default=None, help="comma separated, default 1,2,4,... and all cores")
     ap.add_argument("--repeats", type=int, default=3)
     ap.add_argument("--scene", type=int, default=10)

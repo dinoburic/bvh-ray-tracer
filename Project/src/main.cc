@@ -376,8 +376,6 @@ struct settings {
     int         threads = 1;
     unsigned    seed    = 0;
     std::string out     = "-";    // "-" = PPM to standard output, "none" = no image
-    thread_schedule schedule;     // --mode threads: static / dynamic / guided, rows or tiles
-    bool        stats   = false;  // --mode threads: print the work of every thread
 };
 
 static void print_usage() {
@@ -390,26 +388,20 @@ static void print_usage() {
         "  --width W      image width (default: the scene's)\n"
         "  --spp N        samples per pixel (default: the scene's)\n"
         "  --depth D      max ray depth (default: the scene's)\n"
-        "  --mode M       sequential (default), openmp or threads\n"
-        "  --threads T    number of threads for openmp/threads, 0 = all hardware threads\n"
+        "  --mode M       sequential (default) or openmp\n"
+        "  --threads T    number of OpenMP threads, 0 = all hardware threads\n"
+        "                 (the OpenMP schedule is taken from OMP_SCHEDULE, e.g. dynamic,1)\n"
         "  --seed S       random seed of the samples (the scene itself stays the same)\n"
         "  --out FILE     write the PPM image to FILE; - = standard output (default),\n"
         "                 none = do not write it (for time measurements)\n"
-        "  --schedule S   --mode threads: static, dynamic or guided, optionally ,chunk\n"
-        "                 (e.g. static, static,4, dynamic,1, guided,2; default dynamic,1)\n"
-        "  --tiles N      --mode threads: split the image into NxN tiles instead of rows\n"
-        "                 (default 0 = rows)\n"
-        "  --stats        --mode threads: print how much work every thread did\n"
         "\n"
         "At the end one line for scripts is printed to standard error:\n"
-        "  RESULT scene=.. width=.. height=.. spp=.. depth=.. mode=.. threads=.. schedule=..\n"
-        "         build_s=.. render_s=..\n";
+        "  RESULT scene=.. width=.. height=.. spp=.. depth=.. mode=.. threads=.. build_s=.. render_s=..\n";
 }
 
 static bool parse_args(int argc, char** argv, settings& s) {
     for (int a = 1; a < argc; a++) {
         std::string arg = argv[a];
-        if (arg == "--stats") { s.stats = true; continue; }
         if (a + 1 >= argc) return false;
         std::string val = argv[++a];
 
@@ -420,13 +412,11 @@ static bool parse_args(int argc, char** argv, settings& s) {
         else if (arg == "--threads") s.threads = std::atoi(val.c_str());
         else if (arg == "--seed")    s.seed    = unsigned(std::strtoul(val.c_str(), nullptr, 10));
         else if (arg == "--out")     s.out     = val;
-        else if (arg == "--tiles")   s.schedule.tile = std::atoi(val.c_str());
         else if (arg == "--mode") { if (!parse_render_mode(val, s.mode)) return false; }
-        else if (arg == "--schedule") { if (!parse_thread_schedule(val, s.schedule)) return false; }
         else return false;
     }
     return s.scene >= 1 && s.scene <= 10 && s.width >= 0 && s.spp >= 0 && s.depth >= 0 &&
-           s.threads >= 0 && s.schedule.tile >= 0;
+           s.threads >= 0;
 }
 
 static scene build_scene(int n) {
@@ -472,14 +462,12 @@ int main(int argc, char** argv) {
     const int width = sc.cam.width(), height = sc.cam.height();
     std::clog << "Scene " << s.scene << ": " << width << "x" << height << ", "
               << sc.cam.samples_per_pixel << " spp, depth " << sc.cam.max_depth << ", "
-              << render_mode_name(s.mode) << ", " << s.threads << " thread(s)";
-    if (s.mode == render_mode::threads)
-        std::clog << ", schedule " << thread_schedule_name(s.schedule);
-    std::clog << "\n";
+              << render_mode_name(s.mode) << ", " << s.threads << " thread(s)\n";
 
     std::vector<color> image;
-    if (!render_image(sc.cam, sc.world, image, s.mode, s.threads, s.seed, s.schedule)) {
-        std::cerr << "ERROR: mode '" << render_mode_name(s.mode) << "' is not implemented yet.\n";
+    if (!render_image(sc.cam, sc.world, image, s.mode, s.threads, s.seed)) {
+        std::cerr << "ERROR: mode '" << render_mode_name(s.mode)
+                  << "' is not available in this build (built without OpenMP?).\n";
         return 3;
     }
     auto t2 = std::chrono::steady_clock::now();
@@ -487,20 +475,6 @@ int main(int argc, char** argv) {
     std::chrono::duration<double> build_s = t1 - t0, render_s = t2 - t1;
     std::clog << "Render time: " << render_s.count() << " seconds (scene + BVH: "
               << build_s.count() << " s)\n";
-
-    // Load balance: a thread that finished much earlier than the others was idle at the end.
-    if (s.stats && s.mode == render_mode::threads) {
-        const auto& stats = last_thread_stats();
-        for (size_t k = 0; k < stats.size(); k++) {
-            char line[160];
-            std::snprintf(line, sizeof(line),
-                          "  thread %2d: %5d %s, %5d take(s), finished after %8.4f s (%5.1f %%)\n",
-                          int(k), stats[k].units, s.schedule.tile > 0 ? "tiles" : "rows ",
-                          stats[k].takes, stats[k].seconds,
-                          100.0 * stats[k].seconds / std::max(1e-9, render_s.count()));
-            std::clog << line;
-        }
-    }
 
     if (s.out == "-") {
         write_ppm(std::cout, image, width, height);
@@ -512,14 +486,12 @@ int main(int argc, char** argv) {
         }
     }
 
-    std::string schedule = s.mode == render_mode::threads ? thread_schedule_name(s.schedule) : "-";
-    char line[320];
+    char line[256];
     std::snprintf(line, sizeof(line),
                   "RESULT scene=%d width=%d height=%d spp=%d depth=%d mode=%s threads=%d "
-                  "schedule=%s build_s=%.4f render_s=%.4f\n",
+                  "build_s=%.4f render_s=%.4f\n",
                   s.scene, width, height, sc.cam.samples_per_pixel, sc.cam.max_depth,
-                  render_mode_name(s.mode), s.threads, schedule.c_str(),
-                  build_s.count(), render_s.count());
+                  render_mode_name(s.mode), s.threads, build_s.count(), render_s.count());
     std::clog << line;
     return 0;
 }

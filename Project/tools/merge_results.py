@@ -21,11 +21,21 @@ RESULTS = os.path.join(PROJECT, "benchmarks", "results")
 SUMMARY = os.path.join(PROJECT, "benchmarks", "summary.md")
 
 
+# Columns of a CSV written by tools/benchmark.py. Other CSV files in benchmarks/results (e.g.
+# other measurements with other columns) are skipped.
+BENCHMARK_COLUMNS = {"cpu", "variant", "mode", "threads", "scene", "width", "spp", "depth",
+                     "median_s", "speedup", "image_check", "date"}
+
+
 def main():
     rows = []
     for path in sorted(glob.glob(os.path.join(RESULTS, "*.csv"))):
         with open(path, newline="", encoding="utf-8") as f:
-            rows.extend(csv.DictReader(f))
+            reader = csv.DictReader(f)
+            if not BENCHMARK_COLUMNS <= set(reader.fieldnames or []):
+                print("Skipped (not a tools/benchmark.py CSV):", os.path.basename(path))
+                continue
+            rows.extend(reader)
     if not rows:
         raise SystemExit("No CSV files in " + RESULTS)
 
@@ -67,7 +77,7 @@ def main():
         for variant in sorted({r["variant"] for r in rows if r["cpu"] == cpu}):
             sel = [r for r in rows if r["cpu"] == cpu and r["variant"] == variant]
             seq = next((r for r in sel if r["mode"] == "sequential"), None)
-            for mode in ("openmp", "threads"):
+            for mode in ("openmp",):
                 cand = [r for r in sel if r["mode"] == mode]
                 if not cand:
                     continue

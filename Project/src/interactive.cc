@@ -24,19 +24,14 @@
 //
 // THREADS (--mode). openmp: the whole pass is ONE OpenMP parallel region (the threads meet
 // only at the end of the pass); OpenMP thread 0, which is the main thread, services the window
-// after its own rows, at most --refresh-hz times per second. sequential: the same loop on the
-// main thread only.
-// threads (Osoba 3): a pass is rendered by --threads std::thread WORKERS (rows or --tiles,
-// split by --schedule static / dynamic / guided, see parallel_render.h), while the MAIN thread
-// only services the GLFW window: it waits for input, shows the image as it fills in and reacts
-// to camera moves at once (it stops the workers, reprojects and starts a new pass). GLFW and
+// after its own rows, at most --refresh-hz times per second, and a camera move stops the pass,
+// reprojects and starts a new one. sequential: the same loop on the main thread only. GLFW and
 // OpenGL are only ever called from the main thread.
 //
 // Usage:  interactive [--width W] [--depth D] [--max-spp N] [--clamp C] [--keep-motion PX]
 //                     [--history-cap N] [--move-history N] [--no-reproject]
 //                     [--move-test DEG [--after-spp K]] [--out DIR]
-//                     [--mode M] [--threads T] [--schedule S] [--tiles N] [--refresh-hz N]
-//                     [--no-window]
+//                     [--mode M] [--refresh-hz N] [--no-window]
 //
 // Controls:  mouse drag / arrow keys  orbit the camera     W / S or scroll  zoom in / out
 //            V  show image / motion vectors                R  reset view
@@ -72,7 +67,6 @@
 #include <functional>
 #include <mutex>
 #include <string>
-#include <thread>
 #include <vector>
 
 #ifdef _OPENMP
@@ -102,9 +96,7 @@ struct settings {
 #else
     render_mode mode        = render_mode::sequential;
 #endif
-    int         threads     = 0;      // --mode threads: worker threads, 0 = all hardware threads
     int         refresh_hz  = 30;     // redraw the window at most this often while rendering
-    thread_schedule schedule;         // --mode threads: static / dynamic / guided, rows / tiles
 };
 
 static void print_usage() {
@@ -129,13 +121,9 @@ static void print_usage() {
         "                    save the image after 1, 2, 4, 8, ... and K of them\n"
         "  --seed N          random seed for the samples; the scene stays the same\n"
         "  --out DIR         folder for saved PNG images (default output)\n"
-        "  --mode M          sequential, openmp (default if built with OpenMP; threads from\n"
-        "                    OMP_NUM_THREADS) or threads (std::thread workers, the main thread\n"
-        "                    only services the window)\n"
-        "  --threads T       --mode threads: number of worker threads, 0 = all (default 0)\n"
-        "  --schedule S      --mode threads: static, dynamic or guided, optionally ,chunk\n"
-        "                    (default dynamic,1)\n"
-        "  --tiles N         --mode threads: NxN pixel tiles instead of rows (default 0 = rows)\n"
+        "  --mode M          openmp (default if built with OpenMP; threads from\n"
+        "                    OMP_NUM_THREADS, schedule from OMP_SCHEDULE, default dynamic,1)\n"
+        "                    or sequential\n"
         "  --refresh-hz N    redraw the window at most N times per second while rendering\n"
         "                    (default 30)\n"
         "  --no-window       accumulate at the starting view, print timings, save PNG, exit\n";
@@ -166,11 +154,8 @@ static bool parse_args(int argc, char** argv, settings& s) {
         else if (arg == "--move-test")    ok = next_double(s.move_test);
         else if (arg == "--after-spp")    ok = next_int(s.after_spp);
         else if (arg == "--seed")         ok = next_int(s.seed);
-        else if (arg == "--threads")      ok = next_int(s.threads);
         else if (arg == "--refresh-hz")   ok = next_int(s.refresh_hz);
-        else if (arg == "--tiles")        ok = next_int(s.schedule.tile);
-        else if (arg == "--mode" && a + 1 < argc)     ok = parse_render_mode(argv[++a], s.mode);
-        else if (arg == "--schedule" && a + 1 < argc) ok = parse_thread_schedule(argv[++a], s.schedule);
+        else if (arg == "--mode" && a + 1 < argc) ok = parse_render_mode(argv[++a], s.mode);
         else if (arg == "--no-reproject") s.reproject = false;
         else if (arg == "--no-window")    s.window = false;
         else if (arg == "--out" && a + 1 < argc) s.out_dir = argv[++a];
@@ -180,7 +165,7 @@ static bool parse_args(int argc, char** argv, settings& s) {
     }
     return s.width > 0 && s.depth > 0 && s.max_spp > 0 && s.clamp >= 0 &&
            s.keep_motion >= 0 && s.history_cap >= 0 && s.move_history >= 0 && s.after_spp >= 0 &&
-           s.threads >= 0 && s.schedule.tile >= 0 && s.refresh_hz > 0;
+           s.refresh_hz > 0;
 }
 
 
@@ -585,40 +570,14 @@ int main(int argc, char** argv) {
     int    saved_count  = 0;
     double done_seconds = 0;       // time it took to reach max_spp
 
-    // --- --mode threads: one pass = every worker takes rows/tiles until the image is covered ---
-    const bool threaded = s.mode == render_mode::threads;
-    if (s.threads <= 0) s.threads = int(std::max(1u, std::thread::hardware_concurrency()));
-    const tile_grid grid(width, height, s.schedule.tile > 0 ? s.schedule.tile : width);
-    const int pass_units = s.schedule.tile > 0 ? grid.count() : height;
+    // --mode openmp: while a pass runs, the OpenMP threads write the displayed bytes `rgb` and
+    // thread 0 (the main thread) shows them, so `rgb` is written and copied under rgb_mutex.
+    std::mutex rgb_mutex;
 
-    // Workers write acc.sum / acc.count only for the pixels of their own unit (units do not
-    // overlap, and the main thread does not touch acc while a pass runs). The displayed bytes
-    // `rgb` are read by the main thread at any time, so they are written under rgb_mutex.
-    std::mutex   rgb_mutex;
-    thread_runner pass_workers;
-
-    auto render_unit = [&](int u) {
-        int x0 = 0, y0 = u, x1 = width, y1 = u + 1;          // rows
-        if (s.schedule.tile > 0) grid.bounds(u, x0, y0, x1, y1);
-
-        for (int j = y0; j < y1; j++)
-            for (int i = x0; i < x1; i++) {
-                int k = j * width + i;
-                if (acc.count[k] >= s.max_spp) continue;
-                acc.sum[k]   += clamp_sample(cam.sample_pixel(i, j, world), s.clamp);
-                acc.count[k] += 1;
-            }
-
-        std::lock_guard<std::mutex> lock(rgb_mutex);
-        for (int j = y0; j < y1; j++)
-            for (int i = x0; i < x1; i++)
-                acc.pixel_to_bytes(j * width + i, &rgb[(j * width + i) * 3]);
-    };
-
-    // Copy of the displayed image that is safe to read while the workers run.
+    // Copy of the displayed image that is safe to read while the OpenMP threads render.
     std::vector<unsigned char> rgb_copy;
     auto displayed_rgb = [&]() -> const std::vector<unsigned char>& {
-        if (!threaded && s.mode != render_mode::openmp) return rgb;
+        if (s.mode != render_mode::openmp) return rgb;
         std::lock_guard<std::mutex> lock(rgb_mutex);
         rgb_copy = rgb;
         return rgb_copy;
@@ -712,15 +671,10 @@ int main(int argc, char** argv) {
     #ifdef _OPENMP
     if (s.mode == render_mode::openmp) active_threads = omp_get_max_threads();
     #endif
-    if (threaded) active_threads = s.threads;
-
-    // A worker that finishes the pass wakes the main thread up from glfwWaitEventsTimeout.
-    if (threaded && s.window) pass_workers.on_finished = []() { glfwPostEmptyEvent(); };
 
     std::clog << width << "x" << height
             << ", depth " << s.depth
             << ", " << render_mode_name(s.mode);
-    if (threaded) std::clog << " (" << thread_schedule_name(s.schedule) << ")";
     if (s.mode == render_mode::openmp) {
         const char* omp_schedule = env_value("OMP_SCHEDULE");
         std::clog << " (" << (omp_schedule ? omp_schedule : "dynamic,1") << ")";
@@ -760,16 +714,12 @@ int main(int argc, char** argv) {
     while (!(s.window && view.should_close())) {
         if (s.window) {
             // While accumulating only peek at events; when done, sleep until there is input.
-            // --mode threads: the workers render, so the main thread sleeps until there is
-            // input, the pass is finished (glfwPostEmptyEvent) or it is time to redraw.
-            if (threaded && pass_workers.running()) glfwWaitEventsTimeout(1.0 / s.refresh_hz);
-            else if (samples < s.max_spp)   glfwPollEvents();
-            else                            glfwWaitEvents();
+            if (samples < s.max_spp) glfwPollEvents();
+            else                     glfwWaitEvents();
         }
 
         if (camera_moved) {
             camera_moved = false;
-            pass_workers.cancel();          // threads: stop the workers before acc is reprojected
             apply_camera_move();
         }
 
@@ -779,18 +729,7 @@ int main(int argc, char** argv) {
                        show_motion ? "motion" : "accumulated");
         }
 
-        if (samples < s.max_spp && threaded) {
-            // --mode threads: start a pass if none is running. Until it is finished the main
-            // thread only redraws the window; a camera move above cancels the pass, and the
-            // next iteration starts a new one at the new view.
-            if (!pass_workers.running()) pass_workers.start(s.threads, pass_units, s.schedule, render_unit);
-            if (!s.window) pass_workers.join();
-            if (!pass_workers.finished()) {
-                refresh_window();
-                continue;
-            }
-            pass_workers.join();
-        } else if (samples < s.max_spp) {
+        if (samples < s.max_spp) {
             // --mode openmp / sequential: one pass (see render_pass). Thread 0 = this main
             // thread redraws the window at most --refresh-hz times per second; a camera move
             // or closing the window stops the pass, and the next iteration reprojects and
@@ -865,7 +804,6 @@ int main(int argc, char** argv) {
         }
     }
 
-    pass_workers.cancel();      // window closed in the middle of a pass: stop the workers first
     view.close();
     return 0;
 }
