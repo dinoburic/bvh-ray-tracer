@@ -67,6 +67,28 @@ class camera {
         }
     }
 
+    // Renders the tile [x0, x1) x [y0, y1) of the image into image[j * image_width + i]
+    // (the whole image buffer, row 0 = top). Like render_row(), the random generator of the
+    // calling thread is first restarted from tile_seed(seed, tile), so a tile gets the same
+    // random numbers no matter which thread renders it: a tiled render gives the same image
+    // with every thread count and every schedule. (It is NOT the same image as the row render,
+    // because the pixels of a row are split between several tiles and get other random numbers;
+    // the noise is statistically the same.)
+    void render_tile(int x0, int y0, int x1, int y1, const hittable& world, color* image,
+                     unsigned seed, int tile) const {
+        rtw_seed(row_seed(seed ^ 0x5BD1E995u, tile));
+        for (int j = y0; j < y1; j++) {
+            for (int i = x0; i < x1; i++) {
+                color pixel_color(0,0,0);
+                for (int sample = 0; sample < samples_per_pixel; sample++) {
+                    ray r = get_ray(i, j);
+                    pixel_color += ray_color(r, max_depth, world);
+                }
+                image[size_t(j) * image_width + i] = pixel_samples_scale * pixel_color;
+            }
+        }
+    }
+
     // Image width in pixels (after prepare() the height is height()).
     int width() const { return image_width; }
 

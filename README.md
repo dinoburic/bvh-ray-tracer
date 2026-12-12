@@ -321,7 +321,7 @@ podjele posla. Ovo je urađeno kao zajednički temelj (osoba 1):
 - **Slučajni brojevi:** svaka nit ima svoj `std::mt19937` (`rtweekend.h`). `std::rand()` nije bezbjedan za više niti i daje **različite brojeve na MSVC-u i clang/gcc-u**, pa bi i5-7200U (MSVC) imao drugačiju scenu od ostalih. `mt19937` je isti na svim kompajlerima, pa je scena ista na sva četiri računara. (Zbog toga se visine kutija i položaj malih sfera razlikuju od slika iz ranijih izvještaja; sekvencijalno vrijeme je ostalo isto, oko 3,3 s za 300×300, 50 spp, dubina 20 na Apple M5.)
 - **`hit_record::mat`** je običan pokazivač (`const material*`), a ne `shared_ptr`, pa kopiranje pogotka ne mijenja zajednički brojač referenci (atomska operacija koja usporava niti).
 - **`camera::render_row(j, world, out, seed)`** renderuje jedan red slike. Prije reda se generator niti postavi na sjeme koje zavisi samo od reda, pa **ispravna paralelna verzija daje bit po bit istu sliku kao sekvencijalna**, bez obzira koja nit renderuje koji red. Funkcija ne dira ništa zajedničko, pa je više niti smije zvati istovremeno.
-- **`src/parallel_render.h`** je jedino mjesto gdje se slika dijeli među nitima. `render_sequential` je urađen. `render_openmp` (osoba 2) i `render_threads` (osoba 3) su prazni i vraćaju `false`, a tada `raytracer` izlazi s kodom 3. **Oblik ovih funkcija se ne mijenja bez dogovora.**
+- **`src/parallel_render.h`** je jedino mjesto gdje se slika dijeli među nitima. `render_sequential` je urađen, `render_openmp` (osoba 2) i `render_threads` (osoba 3) također. Način koji nije dostupan vraća `false`, a tada `raytracer` izlazi s kodom 3. **Oblik ovih funkcija se ne mijenja bez dogovora.** (`render_threads` i `render_image` su dobili samo dodatni parametar `thread_schedule` s podrazumijevanom vrijednošću, pa stari pozivi rade kao prije.)
 - SIMD (osoba 4) ubrzava posao unutar `render_row` (npr. `aabb::hit`, oko 25 % vremena), uključuje se pri buildu i kombinuje se s oba načina.
 
 ### Mjerenje na svom računaru
@@ -444,6 +444,51 @@ Best measured configuration: **`guided,1` — 3.2419 s, 2.92× speedup** over th
 - **Image equality:** A 200 × 200, 10-spp, depth-5 test produced identical SHA-256 hashes for sequential and 4-thread OpenMP PPM images. Render times were 0.3861 s and 0.1331 s (**2.90× speedup**). Verify with `certutil -hashfile test_sequential.ppm SHA256` and the same command for `test_openmp.ppm`.
 - **Interactive window:** Camera movement and continued progressive rendering worked with four OpenMP threads.
 - **Reprojection:** `--move-test 10 --after-spp 4 --no-window` completed successfully; the 10-degree camera orbit reprojection took **12.25 ms**, and output images were saved.
+
+---
+
+## std::thread renderovanje (osoba 3)
+
+Ručne niti (`std::thread`), bez OpenMP-a. Kod je u `src/parallel_render.h` (`work_queue`,
+`thread_runner`, `render_threads`), polazna tačka je bio `render_worker` iz `animation.cc`.
+
+**Jedinice posla:** redovi (podrazumijevano) ili pločice `N×N` piksela (`--tiles N`).
+
+**Podjela posla (`--schedule`):**
+
+| Raspored    | Kako nit dobija posao                                                                                     |
+| ----------- | --------------------------------------------------------------------------------------------------------- |
+| `static`    | nit k unaprijed dobije jedan neprekinut blok `[k·n/T, (k+1)·n/T)`, bez ikakve komunikacije među nitima      |
+| `static,c`  | blokovi od `c` jedinica dijele se kružno (nit k dobija blokove k, k+T, k+2T, ...)                          |
+| `dynamic,c` | zajednički `std::atomic<int>` brojač, nit koja završi uzme sljedećih `c` jedinica (`fetch_add`)            |
+| `guided,c`  | kao dynamic, ali veličina uzimanja je `ceil(preostalo / T)`, najmanje `c`; uzima se `compare_exchange` petljom |
+
+Redovi daju **bit po bit istu sliku kao sekvencijalna verzija** (sjeme po redu). Pločice imaju
+sjeme po pločici, pa daju istu sliku za svaki broj niti i svaki raspored, ali se od slike po
+redovima razlikuju u šumu (statistički je isti).
+
+```cmd
+:: raytracer
+.\build\Release\raytracer.exe --scene 10 --mode threads --threads 8 --schedule dynamic,1 --out none
+.\build\Release\raytracer.exe --scene 10 --mode threads --threads 8 --schedule guided,4 --tiles 32 --stats --out none
+
+:: interactive: radne niti renderuju, glavna nit samo opslužuje GLFW prozor
+.\build\Release\interactive.exe --mode threads --threads 8 --schedule dynamic,1
+```
+
+`--stats` ispiše za svaku nit koliko je jedinica uradila i kada je ostala bez posla, pa se
+vidi neravnoteža (kod `static` prva nit završi nakon nekoliko % vremena, jer su gornji redovi
+nebo i skoro ništa ne koštaju).
+
+**interactive `--mode threads`:** jedan prolaz (jedan uzorak po pikselu) renderuju radne
+niti. Glavna nit čeka događaje (`glfwWaitEventsTimeout`), prikazuje sliku dok se puni i
+odmah reaguje na pomjeranje kamere: zaustavi niti (`cancel`), uradi reprojekciju i pokrene
+novi prolaz. Zadnja nit koja završi prolaz probudi glavnu nit sa `glfwPostEmptyEvent()`.
+GLFW i OpenGL se pozivaju samo iz glavne niti. Bez `--mode` interactive radi kao prije
+(OpenMP ako je uključen).
+
+**Poređenje rasporeda:** `python tools/benchmark_threads.py` (sve kombinacije rasporeda,
+redova/pločica i broja niti, provjera slike, CSV u `benchmarks/results/`).
 
 ### macOS
 

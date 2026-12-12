@@ -22,11 +22,18 @@
 // the reprojection fade out; with --move-history 0 the quadrant is cleared instead. The passes
 // spend their samples only on the pixels that still need them.
 //
-// Everything runs on ONE thread: the window is serviced between rows of a pass.
+// THREADS (--mode). sequential / openmp: the main thread renders a pass in batches of 16 rows
+// (OpenMP splits a batch between its threads) and services the window between the batches.
+// threads (Osoba 3): a pass is rendered by --threads std::thread WORKERS (rows or --tiles,
+// split by --schedule static / dynamic / guided, see parallel_render.h), while the MAIN thread
+// only services the GLFW window: it waits for input, shows the image as it fills in and reacts
+// to camera moves at once (it stops the workers, reprojects and starts a new pass). GLFW and
+// OpenGL are only ever called from the main thread.
 //
 // Usage:  interactive [--width W] [--depth D] [--max-spp N] [--clamp C] [--keep-motion PX]
 //                     [--history-cap N] [--move-history N] [--no-reproject]
 //                     [--move-test DEG [--after-spp K]] [--out DIR]
+//                     [--mode M] [--threads T] [--schedule S] [--tiles N]
 //                     [--no-window]
 //
 // Controls:  mouse drag / arrow keys  orbit the camera     W / S or scroll  zoom in / out
@@ -53,11 +60,14 @@
 #include "external/stb_image_write.h"
 
 #include "gl_display.h"
+#include "parallel_render.h"
 
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #ifdef _OPENMP
@@ -82,6 +92,13 @@ struct settings {
     int         seed        = 0;      // seed for the samples (the scene is built before it), 0 = default
     std::string out_dir     = "output";
     bool        window      = true;
+#ifdef _OPENMP
+    render_mode mode        = render_mode::openmp;      // default as before: OpenMP if built in
+#else
+    render_mode mode        = render_mode::sequential;
+#endif
+    int         threads     = 0;      // --mode threads: worker threads, 0 = all hardware threads
+    thread_schedule schedule;         // --mode threads: static / dynamic / guided, rows / tiles
 };
 
 static void print_usage() {
@@ -106,6 +123,13 @@ static void print_usage() {
         "                    save the image after 1, 2, 4, 8, ... and K of them\n"
         "  --seed N          random seed for the samples; the scene stays the same\n"
         "  --out DIR         folder for saved PNG images (default output)\n"
+        "  --mode M          sequential, openmp (default if built with OpenMP; threads from\n"
+        "                    OMP_NUM_THREADS) or threads (std::thread workers, the main thread\n"
+        "                    only services the window)\n"
+        "  --threads T       --mode threads: number of worker threads, 0 = all (default 0)\n"
+        "  --schedule S      --mode threads: static, dynamic or guided, optionally ,chunk\n"
+        "                    (default dynamic,1)\n"
+        "  --tiles N         --mode threads: NxN pixel tiles instead of rows (default 0 = rows)\n"
         "  --no-window       accumulate at the starting view, print timings, save PNG, exit\n";
 }
 
@@ -134,6 +158,10 @@ static bool parse_args(int argc, char** argv, settings& s) {
         else if (arg == "--move-test")    ok = next_double(s.move_test);
         else if (arg == "--after-spp")    ok = next_int(s.after_spp);
         else if (arg == "--seed")         ok = next_int(s.seed);
+        else if (arg == "--threads")      ok = next_int(s.threads);
+        else if (arg == "--tiles")        ok = next_int(s.schedule.tile);
+        else if (arg == "--mode" && a + 1 < argc)     ok = parse_render_mode(argv[++a], s.mode);
+        else if (arg == "--schedule" && a + 1 < argc) ok = parse_thread_schedule(argv[++a], s.schedule);
         else if (arg == "--no-reproject") s.reproject = false;
         else if (arg == "--no-window")    s.window = false;
         else if (arg == "--out" && a + 1 < argc) s.out_dir = argv[++a];
@@ -142,7 +170,8 @@ static bool parse_args(int argc, char** argv, settings& s) {
         if (!ok) return false;
     }
     return s.width > 0 && s.depth > 0 && s.max_spp > 0 && s.clamp >= 0 &&
-           s.keep_motion >= 0 && s.history_cap >= 0 && s.move_history >= 0 && s.after_spp >= 0;
+           s.keep_motion >= 0 && s.history_cap >= 0 && s.move_history >= 0 && s.after_spp >= 0 &&
+           s.threads >= 0 && s.schedule.tile >= 0;
 }
 
 
@@ -428,10 +457,12 @@ static void render_rows_parallel(
     int first_row,
     int last_row,
     int max_spp,
-    double clamp
+    double clamp,
+    bool parallel           // false = --mode sequential, one thread even if built with OpenMP
 ) {
+    (void)parallel;
 #ifdef _OPENMP
-    #pragma omp parallel for schedule(runtime)
+    #pragma omp parallel for schedule(runtime) if(parallel)
 #endif
     for (int j = first_row; j < last_row; j++) {
         for (int i = 0; i < acc.width; i++) {
@@ -498,6 +529,45 @@ int main(int argc, char** argv) {
     bool   show_motion  = false;
     int    saved_count  = 0;
     double done_seconds = 0;       // time it took to reach max_spp
+
+    // --- --mode threads: one pass = every worker takes rows/tiles until the image is covered ---
+    const bool threaded = s.mode == render_mode::threads;
+    if (s.threads <= 0) s.threads = int(std::max(1u, std::thread::hardware_concurrency()));
+    const tile_grid grid(width, height, s.schedule.tile > 0 ? s.schedule.tile : width);
+    const int pass_units = s.schedule.tile > 0 ? grid.count() : height;
+
+    // Workers write acc.sum / acc.count only for the pixels of their own unit (units do not
+    // overlap, and the main thread does not touch acc while a pass runs). The displayed bytes
+    // `rgb` are read by the main thread at any time, so they are written under rgb_mutex.
+    std::mutex   rgb_mutex;
+    thread_runner pass_workers;
+
+    auto render_unit = [&](int u) {
+        int x0 = 0, y0 = u, x1 = width, y1 = u + 1;          // rows
+        if (s.schedule.tile > 0) grid.bounds(u, x0, y0, x1, y1);
+
+        for (int j = y0; j < y1; j++)
+            for (int i = x0; i < x1; i++) {
+                int k = j * width + i;
+                if (acc.count[k] >= s.max_spp) continue;
+                acc.sum[k]   += clamp_sample(cam.sample_pixel(i, j, world), s.clamp);
+                acc.count[k] += 1;
+            }
+
+        std::lock_guard<std::mutex> lock(rgb_mutex);
+        for (int j = y0; j < y1; j++)
+            for (int i = x0; i < x1; i++)
+                acc.pixel_to_bytes(j * width + i, &rgb[(j * width + i) * 3]);
+    };
+
+    // Copy of the displayed image that is safe to read while the workers run.
+    std::vector<unsigned char> rgb_copy;
+    auto displayed_rgb = [&]() -> const std::vector<unsigned char>& {
+        if (!threaded) return rgb;
+        std::lock_guard<std::mutex> lock(rgb_mutex);
+        rgb_copy = rgb;
+        return rgb_copy;
+    };
 
     // Time since the last full reset, and the sample counts at which it is reported.
     auto since_reset = std::chrono::steady_clock::now();
@@ -587,12 +657,18 @@ int main(int argc, char** argv) {
     int active_threads = 1;
 
     #ifdef _OPENMP
-    active_threads = omp_get_max_threads();
+    if (s.mode == render_mode::openmp) active_threads = omp_get_max_threads();
     #endif
+    if (threaded) active_threads = s.threads;
+
+    // A worker that finishes the pass wakes the main thread up from glfwWaitEventsTimeout.
+    if (threaded && s.window) pass_workers.on_finished = []() { glfwPostEmptyEvent(); };
 
     std::clog << width << "x" << height
             << ", depth " << s.depth
-            << ", " << active_threads << " thread(s), up to "
+            << ", " << render_mode_name(s.mode);
+    if (threaded) std::clog << " (" << thread_schedule_name(s.schedule) << ")";
+    std::clog << ", " << active_threads << " thread(s), up to "
             << s.max_spp << " spp";
     if (s.clamp > 0) std::clog << ", clamp " << s.clamp;
     if (s.reproject) {
@@ -619,7 +695,7 @@ int main(int argc, char** argv) {
                                      std::to_string(acc.quadrants_kept()) + "/4").c_str() : "",
                       s.clamp > 0 ? "  [clamp]" : "", done ? "  [done]" : "");
         view.set_title(title);
-        view.show(show_motion ? motion_rgb.data() : rgb.data());
+        view.show(show_motion ? motion_rgb.data() : displayed_rgb().data());
     };
 
     since_reset = std::chrono::steady_clock::now();   // don't count scene building / window setup
@@ -627,21 +703,37 @@ int main(int argc, char** argv) {
     while (!(s.window && view.should_close())) {
         if (s.window) {
             // While accumulating only peek at events; when done, sleep until there is input.
-            if (samples < s.max_spp) glfwPollEvents();
-            else                     glfwWaitEvents();
+            // --mode threads: the workers render, so the main thread sleeps until there is
+            // input, the pass is finished (glfwPostEmptyEvent) or it is time to redraw.
+            if (threaded && pass_workers.running()) glfwWaitEventsTimeout(1.0 / 30);
+            else if (samples < s.max_spp)   glfwPollEvents();
+            else                            glfwWaitEvents();
         }
 
         if (camera_moved) {
             camera_moved = false;
+            pass_workers.cancel();          // threads: stop the workers before acc is reprojected
             apply_camera_move();
         }
 
         if (save_request) {
             save_request = false;
-            save_image(show_motion ? motion_rgb : rgb, show_motion ? "motion" : "accumulated");
+            save_image(show_motion ? motion_rgb : displayed_rgb(),
+                       show_motion ? "motion" : "accumulated");
         }
 
-        if (samples < s.max_spp) {
+        if (samples < s.max_spp && threaded) {
+            // --mode threads: start a pass if none is running. Until it is finished the main
+            // thread only redraws the window; a camera move above cancels the pass, and the
+            // next iteration starts a new one at the new view.
+            if (!pass_workers.running()) pass_workers.start(s.threads, pass_units, s.schedule, render_unit);
+            if (!s.window) pass_workers.join();
+            if (!pass_workers.finished()) {
+                refresh_window();
+                continue;
+            }
+            pass_workers.join();
+        } else if (samples < s.max_spp) {
             // One pass adds one new sample to every pixel that has fewer than max_spp, row by
             // row, and updates the displayed average. After every few rows the window is
             // serviced, so it stays responsive even though there is only one thread. If the
@@ -656,7 +748,8 @@ int main(int argc, char** argv) {
                 render_rows_parallel(
                     cam, world, acc, rgb,
                     next_row, last_row,
-                    s.max_spp, s.clamp
+                    s.max_spp, s.clamp,
+                    s.mode == render_mode::openmp
                 );
 
                 next_row = last_row;
@@ -674,7 +767,9 @@ int main(int argc, char** argv) {
                 }
             }
             if (interrupted) continue;
+        }
 
+        if (samples < s.max_spp) {
             next_row = 0;
             samples  = acc.min_samples();
             if (samples >= s.max_spp && done_seconds == 0) done_seconds = seconds_since_reset();
@@ -729,6 +824,7 @@ int main(int argc, char** argv) {
         }
     }
 
+    pass_workers.cancel();      // window closed in the middle of a pass: stop the workers first
     view.close();
     return 0;
 }
