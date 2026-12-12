@@ -49,8 +49,9 @@ Project/
 │                        parallel_render.h: sekvencijalno / OpenMP renderovanje)
 │   └── external/     <- stb_image.h
 ├── images/           <- earthmap.jpg (tekstura)
-├── tools/            <- benchmark_raytracer.py i benchmark_interactive.py (mjerenje),
-│                        merge_results.py (spajanje rezultata svih računara),
+├── tools/            <- benchmark_raytracer.py i benchmark_interactive.py (mjerenje po broju niti),
+│                        benchmark_raytracer_schedules.py i benchmark_interactive_schedules.py
+│                        (mjerenje po OpenMP rasporedu), merge_results.py (spajanje rezultata svih računara),
 │                        benchmark_omp_vs_threads.py (isključena, vidi OpenMP vs. std::thread)
 ├── benchmarks/       <- results/*.csv: rezultati mjerenja sa svakog računara
 └── output/           <- renderovane slike
@@ -366,6 +367,27 @@ Ti CSV-ovi se commituju. Na kraju `python3 tools/merge_results.py` spoji sve CSV
 `benchmarks/summary.md`, s posebnim dijelom za raytracer i za interactive.
 Laptop treba biti na punjaču, u režimu visokih performansi, s ugašenim ostalim programima.
 
+**Koji OpenMP raspored je najbrži?** Za to služe dvije skripte koje, umjesto broja niti,
+prolaze kroz rasporede: `static` (jedan blok po niti) te `static`, `dynamic` i `guided` s
+veličinama komada `--chunks` (podrazumijevano 1, 4, 8, 16), ukupno 13 rasporeda, pri broju
+niti `--threads` (podrazumijevano sve logičke jezgre):
+
+```
+python3 tools/benchmark_raytracer_schedules.py --quick    # provjera da sve radi, rezultat ne commitati
+python3 tools/benchmark_raytracer_schedules.py            # 400x400, 50 spp, dubina 10, 5 krugova
+python3 tools/benchmark_interactive_schedules.py --quick
+python3 tools/benchmark_interactive_schedules.py          # 400x400, do 50 spp, dubina 10, 5 krugova
+python3 tools/benchmark_raytracer_schedules.py --threads 4,8 --schedules static,dynamic,1,guided,1
+```
+
+`sequential` se mjeri samo jednom, kao osnova. Mjeri se u **krugovima**: svaki krug pokrene
+svaku kombinaciju jednom i počinje od druge kombinacije, pa zagrijavanje laptopa podjednako
+pogađa sve kombinacije. Prije mjerenja skripte provjere da je laptop na punjaču i da nije
+uključena štednja energije (inače stanu, osim uz `--force`). Ispišu kombinacije od najbrže do
+najsporije, a raytracer skripta provjeri i sliku (`identical`). CSV:
+`<procesor>_<varijanta>_schedules_<datum>.csv` i `<procesor>_<varijanta>_interactive_schedules_<datum>.csv`
+(`merge_results.py` ih ne miješa u tabele po broju niti).
+
 ### Računari i šta to znači za build
 
 | Računar                                             | Arhitektura | SIMD                  | Napomena                                                                                                 |
@@ -420,14 +442,15 @@ set OMP_SCHEDULE=dynamic,1
 
 ### Python benchmark scripts
 
-Both scripts use the Python standard library and should be run from the `Project` folder after building the Release executables.
+All scripts are in `tools/`, use only the Python standard library and should be run from the `Project` folder after building the Release executables.
 
-**`benchmark_openmp.py` — scheduling benchmark**
+**`tools/benchmark_raytracer_schedules.py` and `tools/benchmark_interactive_schedules.py` — scheduling benchmarks**
 
-Runs a sequential baseline and then tests `static`, `dynamic`, and `guided` schedules for each specified chunk size. It repeats each configuration, reads `render_s` from the ray tracer's output, and calculates average times, speedup, and efficiency. Scene/BVH build time is excluded.
+Run a sequential baseline once and then `static` and `static`, `dynamic` and `guided` with each chunk size from `--chunks` (default 1, 4, 8, 16) at `--threads` threads (default: all logical cores). The combinations are measured in rounds (every round runs each combination once and starts at another one), the median of the rounds is used, and the combinations are printed from the fastest to the slowest. The ray tracer script also checks that every OpenMP image is identical to the sequential one. They replace the earlier `benchmark_openmp.py`.
 
 ```cmd
-python benchmark_openmp.py --scene 10 --width 400 --spp 50 --depth 10 --threads 4 --repeats 3 --chunks 1 4 16 64 --output-dir benchmark_results/retest_openmp
+python tools/benchmark_raytracer_schedules.py --threads 4 --chunks 1,4,16,64
+python tools/benchmark_interactive_schedules.py --threads 8
 ```
 
 **`tools/benchmark_interactive.py` — thread scaling benchmark**
@@ -438,16 +461,10 @@ Runs the interactive renderer with `--no-window` in `sequential` mode and in `op
 python tools/benchmark_interactive.py --width 400 --depth 10 --spp 50 --threads 1,2,4,8 --repeats 5 --schedule guided,1
 ```
 
-`benchmark_openmp.py` writes:
-
-- **`raw_results.csv`:** Each individual run and its measured time.
-- **`summary.csv`:** Statistics per configuration (mean, median, min/max, speedup, efficiency).
-
-It measures **performance**, not image correctness.
 
 ### Benchmark results
 
-**Offline ray tracer:** Scene 10, 400 × 400, 50 spp, depth 10, 4 threads; 3 runs per configuration.
+**Offline ray tracer:** Scene 10, 400 × 400, 50 spp, depth 10, 4 threads; 3 runs per configuration (measured with the earlier `benchmark_openmp.py`, now replaced by `tools/benchmark_raytracer_schedules.py`).
 
 | Chunk |   Static |  Dynamic |       Guided |
 | ----: | -------: | -------: | -----------: |
