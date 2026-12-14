@@ -12,12 +12,46 @@ endif()
 
 include_directories(src)
 
+#----------------------------------------------------------------------------------------------
+# SIMD: AVX2 (x86-64 only). The BVH4 box test in src/bvh4.h (--bvh bvh4-simd) uses AVX2
+# intrinsics and is compiled only when __AVX2__ is defined, i.e. with /arch:AVX2 (MSVC) or
+# -mavx2 (GCC/Clang). On by default on x86-64 (every computer of the team has AVX2); off on ARM
+# (Apple M5), where --bvh bvh4-simd is then not available and bvh4 / binary still work.
+#   cmake -B build -DENABLE_AVX2=OFF     # build without AVX2
+#----------------------------------------------------------------------------------------------
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64|x64|X86|x86|i[3-6]86)$")
+    set(RT_X86 ON)
+else()
+    set(RT_X86 OFF)
+endif()
+option(ENABLE_AVX2 "Compile with AVX2 (needed for --bvh bvh4-simd)" ${RT_X86})
+if(ENABLE_AVX2 AND NOT RT_X86)
+    message(WARNING "ENABLE_AVX2 ignored: AVX2 exists only on x86-64 (processor: ${CMAKE_SYSTEM_PROCESSOR})")
+    set(ENABLE_AVX2 OFF)
+endif()
+message(STATUS "AVX2: ${ENABLE_AVX2}")
+
+# Compiler options shared by all our programs (not by GLFW).
+function(rt_compile_options target)
+    if(MSVC)
+        target_compile_options(${target} PRIVATE /W4)
+    endif()
+    if(ENABLE_AVX2)
+        if(MSVC)
+            target_compile_options(${target} PRIVATE /arch:AVX2)   # also defines __AVX2__
+        else()
+            target_compile_options(${target} PRIVATE -mavx2 -mfma)
+        endif()
+    endif()
+endfunction()
+
 add_executable(raytracer
     src/main.cc
     src/parallel_render.h
     src/external/stb_image.h
     src/aabb.h
     src/bvh.h
+    src/bvh4.h
     src/camera.h
     src/color.h
     src/constant_medium.h
@@ -34,6 +68,7 @@ add_executable(raytracer
     src/texture.h
     src/vec3.h
 )
+rt_compile_options(raytracer)
 
 # OpenMP podrska (opcionalno, program nece padati ukoliko OpenMP ne postoji)
 find_package(OpenMP)
@@ -45,8 +80,9 @@ else()
     message(WARNING "OpenMP not found: building without OpenMP")
 endif()
 
-# Clang automatic vectorization diagnostics
-if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+# Clang automatic vectorization diagnostics (clang-cl only: the /clang: prefix is clang-cl syntax,
+# GNU-style clang on Linux or Homebrew LLVM would reject it)
+if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
     target_compile_options(raytracer PRIVATE
         /clang:-Rpass=loop-vectorize
         /clang:-Rpass-missed=loop-vectorize
@@ -54,10 +90,6 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
         /clang:-Rpass=slp-vectorizer
         /clang:-Rpass-missed=slp-vectorizer
     )
-endif()
-
-if(MSVC)
-    add_compile_options(/W4)
 endif()
 
 #----------------------------------------------------------------------------------------------
@@ -100,6 +132,7 @@ if(BUILD_ANIMATION)
         src/external/stb_image_write.h
     )
     target_link_libraries(animation PRIVATE glfw OpenGL::GL Threads::Threads)
+    rt_compile_options(animation)
 
     # Interactive viewer with temporal (progressive) accumulation and reprojection.
     # --mode openmp (OpenMP, if found) or sequential.
@@ -111,9 +144,11 @@ if(BUILD_ANIMATION)
         src/color.h
         src/rtweekend.h
         src/parallel_render.h
+        src/bvh4.h
         src/external/stb_image_write.h
     )
     target_link_libraries(interactive PRIVATE glfw OpenGL::GL Threads::Threads)
+    rt_compile_options(interactive)
 
     if(OpenMP_CXX_FOUND)
         target_link_libraries(interactive PRIVATE OpenMP::OpenMP_CXX)

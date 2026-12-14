@@ -6,7 +6,7 @@
 
 #include "rtweekend.h"
 
-#include "bvh.h"
+#include "bvh4.h"
 #include "constant_medium.h"
 #include "hittable.h"
 #include "hittable_list.h"
@@ -39,7 +39,7 @@ inline hittable_list final_scene_world() {
 
     hittable_list world;
 
-    world.add(make_shared<bvh_node>(boxes1));
+    world.add(make_bvh(boxes1));   // BVH chosen with --bvh (bvh4.h)
 
     auto light = make_shared<diffuse_light>(color(7, 7, 7));
     world.add(make_shared<quad>(point3(123,554,147), vec3(300,0,0), vec3(0,0,265), light));
@@ -77,7 +77,7 @@ inline hittable_list final_scene_world() {
 
     world.add(make_shared<translate>(
         make_shared<rotate_y>(
-            make_shared<bvh_node>(boxes2), 15),
+            make_bvh(boxes2), 15),
             vec3(-100,270,395)
         )
     );

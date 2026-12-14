@@ -59,6 +59,8 @@ def run_once(exe, args, mode, threads, out_dir):
     """Returns (seconds, threads the program reports it used)."""
     cmd = [exe, "--mode", mode, "--width", str(args.width), "--depth", str(args.depth),
            "--max-spp", str(args.spp), "--no-window", "--out", out_dir]
+    if args.bvh:
+        cmd += ["--bvh", args.bvh]
     env = os.environ.copy()
     env["OMP_NUM_THREADS"] = str(threads)
     env["OMP_SCHEDULE"] = args.schedule
@@ -75,7 +77,10 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--build", default=None, help="CMake build folder (default: build/Release, build)")
     ap.add_argument("--config", default="Release", help="configuration subfolder for Visual Studio builds")
-    ap.add_argument("--variant", default="scalar", help="label of this build, e.g. scalar or simd")
+    ap.add_argument("--variant", default=None,
+                    help="label in the CSV name, default: the --bvh value, or scalar")
+    ap.add_argument("--bvh", default=None, choices=["binary", "bvh4", "bvh4-simd"],
+                    help="BVH of the program (--bvh), default: the program's (binary)")
     ap.add_argument("--modes", default="sequential,openmp")
     ap.add_argument("--threads", default=None, help="comma separated, default 1,2,4,... and all cores")
     ap.add_argument("--schedule", default="dynamic,1", help="OMP_SCHEDULE for --mode openmp")
@@ -86,6 +91,8 @@ def main():
     ap.add_argument("--quick", action="store_true", help="200x200, 10 spp, 1 repeat: check that it works")
     ap.add_argument("--out", default=os.path.join(PROJECT, "benchmarks", "results"))
     args = ap.parse_args()
+    if args.variant is None:
+        args.variant = args.bvh or "scalar"
 
     if args.quick:
         args.width, args.spp, args.repeats = 200, 10, 1

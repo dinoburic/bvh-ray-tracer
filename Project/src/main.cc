@@ -12,6 +12,7 @@
 #include "rtweekend.h"
 
 #include "bvh.h"
+#include "bvh4.h"
 #include "camera.h"
 #include "constant_medium.h"
 #include "hittable.h"
@@ -87,7 +88,7 @@ scene bouncing_spheres() {
     auto material3 = make_shared<metal>(color(0.7, 0.6, 0.5), 0.0);
     world.add(make_shared<sphere>(point3(4, 1, 0), 1.0, material3));
 
-    world = hittable_list(make_shared<bvh_node>(world));
+    world = hittable_list(make_bvh(world));
 
     camera cam;
 
@@ -373,6 +374,7 @@ struct settings {
     int         spp     = 0;      // samples per pixel, 0 = the scene's own value
     int         depth   = 0;      // max ray depth, 0 = the scene's own value
     render_mode mode    = render_mode::sequential;
+    bvh_kind    bvh     = bvh_kind::binary;
     int         threads = 1;
     unsigned    seed    = 0;
     std::string out     = "-";    // "-" = PPM to standard output, "none" = no image
@@ -390,13 +392,14 @@ static void print_usage() {
         "  --depth D      max ray depth (default: the scene's)\n"
         "  --mode M       sequential (default) or openmp\n"
         "  --threads T    number of OpenMP threads, 0 = all hardware threads\n"
+        "  --bvh B        binary (default), bvh4 or bvh4-simd (needs an AVX2 build), see bvh4.h\n"
         "                 (the OpenMP schedule is taken from OMP_SCHEDULE, e.g. dynamic,1)\n"
         "  --seed S       random seed of the samples (the scene itself stays the same)\n"
         "  --out FILE     write the PPM image to FILE; - = standard output (default),\n"
         "                 none = do not write it (for time measurements)\n"
         "\n"
         "At the end one line for scripts is printed to standard error:\n"
-        "  RESULT scene=.. width=.. height=.. spp=.. depth=.. mode=.. threads=.. build_s=.. render_s=..\n";
+        "  RESULT scene=.. width=.. height=.. spp=.. depth=.. mode=.. threads=.. bvh=.. build_s=.. render_s=..\n";
 }
 
 static bool parse_args(int argc, char** argv, settings& s) {
@@ -413,6 +416,7 @@ static bool parse_args(int argc, char** argv, settings& s) {
         else if (arg == "--seed")    s.seed    = unsigned(std::strtoul(val.c_str(), nullptr, 10));
         else if (arg == "--out")     s.out     = val;
         else if (arg == "--mode") { if (!parse_render_mode(val, s.mode)) return false; }
+        else if (arg == "--bvh")  { if (!parse_bvh_kind(val, s.bvh)) return false; }
         else return false;
     }
     return s.scene >= 1 && s.scene <= 10 && s.width >= 0 && s.spp >= 0 && s.depth >= 0 &&
@@ -450,6 +454,13 @@ int main(int argc, char** argv) {
     if (s.mode == render_mode::sequential) s.threads = 1;
     if (s.threads == 0) s.threads = int(std::max(1u, std::thread::hardware_concurrency()));
 
+    if (s.bvh == bvh_kind::bvh4_simd && !bvh4_simd_available()) {
+        std::cerr << "ERROR: --bvh bvh4-simd is not available in this build (built without AVX2,"
+                     " see ENABLE_AVX2 in CMakeLists.txt).\n";
+        return 3;
+    }
+    selected_bvh_kind() = s.bvh;   // before the scene is built: make_bvh() reads it
+
     // Scene and BVH (always on the main thread, before rendering: same scene on every run).
     auto t0 = std::chrono::steady_clock::now();
     scene sc = build_scene(s.scene);
@@ -462,7 +473,8 @@ int main(int argc, char** argv) {
     const int width = sc.cam.width(), height = sc.cam.height();
     std::clog << "Scene " << s.scene << ": " << width << "x" << height << ", "
               << sc.cam.samples_per_pixel << " spp, depth " << sc.cam.max_depth << ", "
-              << render_mode_name(s.mode) << ", " << s.threads << " thread(s)\n";
+              << render_mode_name(s.mode) << ", " << s.threads << " thread(s), BVH "
+              << bvh_kind_name(s.bvh) << "\n";
 
     std::vector<color> image;
     if (!render_image(sc.cam, sc.world, image, s.mode, s.threads, s.seed)) {
@@ -489,9 +501,10 @@ int main(int argc, char** argv) {
     char line[256];
     std::snprintf(line, sizeof(line),
                   "RESULT scene=%d width=%d height=%d spp=%d depth=%d mode=%s threads=%d "
-                  "build_s=%.4f render_s=%.4f\n",
+                  "bvh=%s build_s=%.4f render_s=%.4f\n",
                   s.scene, width, height, sc.cam.samples_per_pixel, sc.cam.max_depth,
-                  render_mode_name(s.mode), s.threads, build_s.count(), render_s.count());
+                  render_mode_name(s.mode), s.threads, bvh_kind_name(s.bvh), build_s.count(),
+                  render_s.count());
     std::clog << line;
     return 0;
 }

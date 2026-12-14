@@ -33,6 +33,7 @@ Path tracer u C++-u, rađen prema knjizi _Ray Tracing: The Next Week_ (Peter Shi
 
 - `aabb` (axis-aligned bounding box, slab metoda)
 - `bvh_node` (BVH stablo, podjela po najdužoj osi)
+- `bvh4` (BVH sa 4 djeteta po čvoru, jedna zraka protiv 4 kutije jednom AVX2 instrukcijom; bira se opcijom `--bvh`, vidi [BVH4 i SIMD](#bvh4-i-simd))
 
 **Ostalo**
 
@@ -46,7 +47,8 @@ Path tracer u C++-u, rađen prema knjizi _Ray Tracing: The Next Week_ (Peter Shi
 Project/
 ├── CMakeLists.txt
 ├── src/              <- main.cc, animation.cc, interactive.cc i .h fajlovi (scenes.h: finalna scena, gl_display.h: GLFW prozor,
-│                        parallel_render.h: sekvencijalno / OpenMP renderovanje)
+│                        parallel_render.h: sekvencijalno / OpenMP renderovanje,
+│                        bvh.h: binarni BVH, bvh4.h: BVH4 sa AVX2 testom kutija, izbor --bvh)
 │   └── external/     <- stb_image.h
 ├── images/           <- earthmap.jpg (tekstura)
 ├── tools/            <- benchmark_raytracer.py i benchmark_interactive.py (mjerenje po broju niti),
@@ -79,6 +81,11 @@ cmake --build build/Release
 
 Preporučuje se **Release** build, koji je višestruko brži od Debug builda.
 
+Na x86-64 računarima se program podrazumijevano prevodi s **AVX2** (opcija `ENABLE_AVX2`,
+potrebna za `--bvh bvh4-simd`), a na ARM-u (Apple M5) bez njega. Postojeći build folder treba
+jednom ponovo konfigurisati (`cmake -B build`) da bi opcija bila uključena. Vidi
+[BVH4 i SIMD](#bvh4-i-simd).
+
 ## Pokretanje
 
 Prvo napravi folder za izlaz (samo jednom):
@@ -107,6 +114,7 @@ Bez opcija se renderuje finalna scena 400×400, 1000 uzoraka, dubina 20. Opcije 
 | `--width W` / `--spp N` / `--depth D` | širina, uzorci po pikselu, dubina zrake                    | vrijednosti scene |
 | `--mode M`                            | `sequential` ili `openmp`                                  | `sequential`      |
 | `--threads T`                         | broj OpenMP niti, 0 = sve                                  | 1                 |
+| `--bvh B`                             | `binary`, `bvh4` ili `bvh4-simd`, vidi [BVH4 i SIMD](#bvh4-i-simd) | `binary`  |
 | `--seed S`                            | sjeme slučajnih brojeva uzoraka (scena ostaje ista)        | 0                 |
 | `--out FILE`                          | PPM u datoteku; `-` = standardni izlaz, `none` = bez slike | `-`               |
 
@@ -255,6 +263,7 @@ U naslovu prozora piše koliko uzoraka ima najmanje konvergiran piksel, koliko j
 | `--no-window`      | bez prozora: akumulira do `--max-spp` s početnog pogleda, ispiše vremena, snimi PNG i izađe                                                              | —               |
 | `--mode M`         | `openmp` ili `sequential` (vidi gore)                                                                                                                    | `openmp` ako postoji, inače `sequential` |
 | `--refresh-hz N`   | koliko puta u sekundi se prozor najviše osvježava dok traje renderovanje                                                                                 | 30              |
+| `--bvh B`          | `binary`, `bvh4` ili `bvh4-simd`, vidi [BVH4 i SIMD](#bvh4-i-simd)                                                                                       | `binary`        |
 
 ### Reprojekcija pomoću motion vektora i odluka po kvadrantima
 
@@ -334,7 +343,7 @@ podjele posla. Ovo je urađeno kao zajednički temelj (osoba 1):
 - **`hit_record::mat`** je običan pokazivač (`const material*`), a ne `shared_ptr`, pa kopiranje pogotka ne mijenja zajednički brojač referenci (atomska operacija koja usporava niti).
 - **`camera::render_row(j, world, out, seed)`** renderuje jedan red slike. Prije reda se generator niti postavi na sjeme koje zavisi samo od reda, pa **ispravna paralelna verzija daje bit po bit istu sliku kao sekvencijalna**, bez obzira koja nit renderuje koji red. Funkcija ne dira ništa zajedničko, pa je više niti smije zvati istovremeno.
 - **`src/parallel_render.h`** je jedino mjesto gdje se slika dijeli među nitima. Sadrži `render_sequential` i `render_openmp` (osoba 2). Ručna verzija sa `std::thread` (osoba 3) je izmjerena i uklonjena, vidi [OpenMP vs. std::thread](#openmp-vs-stdthread). Način koji nije dostupan (`openmp` u buildu bez OpenMP-a) vraća `false`, a tada `raytracer` izlazi s kodom 3. **Oblik ovih funkcija se ne mijenja bez dogovora.**
-- SIMD (osoba 4) ubrzava posao unutar `render_row` (npr. `aabb::hit`, oko 25 % vremena), uključuje se pri buildu i kombinuje se s oba načina.
+- SIMD ubrzava posao unutar `render_row`: BVH4 testira jednu zraku protiv 4 kutije jednom AVX2 instrukcijom (`--bvh bvh4-simd`, vidi [BVH4 i SIMD](#bvh4-i-simd)) i kombinuje se s oba načina.
 
 ### Mjerenje na svom računaru
 
@@ -344,17 +353,20 @@ Iz foldera `Project/`, nakon Release builda (`python` umjesto `python3` na Windo
 # raytracer
 python3 tools/benchmark_raytracer.py --quick       # provjera da sve radi (~1 min), rezultat ne commitati
 python3 tools/benchmark_raytracer.py               # pravo mjerenje: 400x400, 100 spp, dubina 20, 3 ponavljanja
-python3 tools/benchmark_raytracer.py --variant simd --build build-simd   # SIMD build, poseban build folder
+python3 tools/benchmark_raytracer.py --bvh bvh4-simd                    # BVH4 sa SIMD-om (i --bvh binary, --bvh bvh4)
 
 # interactive (bez prozora)
 python3 tools/benchmark_interactive.py --quick     # provjera da sve radi, rezultat ne commitati
 python3 tools/benchmark_interactive.py             # pravo mjerenje: 400x400, do 50 spp, dubina 10, 5 ponavljanja
+python3 tools/benchmark_interactive.py --bvh bvh4-simd                  # isto, s drugim BVH-om
 ```
 
 Obje skripte zapišu procesor, jezgre, OS, kompajler, tip builda i OpenMP zastavicu, pokrenu
 `sequential` i `openmp` za 1, 2, 4, ... niti i sve logičke jezgre, uzmu medijan ponavljanja i
 izračunaju ubrzanje u odnosu na `sequential`. OpenMP raspored postavljaju same (`--schedule`,
-podrazumijevano `dynamic,1`) i upisuju ga u CSV. Rezultat upišu u `benchmarks/results/`:
+podrazumijevano `dynamic,1`) i upisuju ga u CSV. Opcija `--bvh binary|bvh4|bvh4-simd` se
+prosljeđuje programu; tada je `<varijanta>` u imenu CSV-a naziv BVH-a (inače `scalar`, ili ono
+što se zada sa `--variant`). Rezultat upišu u `benchmarks/results/`:
 
 - `benchmark_raytracer.py`: vrijeme renderovanja jedne slike; svaku paralelnu sliku uporedi sa
   sekvencijalnom (`identical` ili RMSE). CSV: `<procesor>_<varijanta>_<datum>.csv`.
@@ -398,9 +410,46 @@ najsporije, a raytracer skripta provjeri i sliku (`identical`). CSV:
 | Intel Core i5-1135G7 (4 jezgre / 8 niti)            | x86-64      | SSE4.2, AVX2, AVX-512 |                                                                                                          |
 
 Zajednički SIMD skup za sva tri x86 računara je **AVX2** (sa SSE kao osnovom), a M5 ima samo
-**NEON**. SIMD kod zato treba imati x86 granu (`<immintrin.h>`, radi i na MSVC-u), ARM granu
-(`<arm_neon.h>`) i skalarnu rezervu. GCC/Clang vector extensions ne rade na MSVC-u.
-Svako builda kod kod sebe; ne prenosite binarni fajl s `-march=native` na drugi računar.
+**NEON**. SIMD kod (`src/bvh4.h`) zato ima x86 granu s AVX2 intrinsicima (`<immintrin.h>`,
+radi i na MSVC-u) i skalarnu rezervu, koja se koristi na M5; NEON grana (`<arm_neon.h>`) nije
+napravljena. GCC/Clang vector extensions ne rade na MSVC-u, a `#pragma omp simd` MSVC-ov
+`/openmp` (OpenMP 2.0) ne prihvata (greška C7660). Svako builda kod kod sebe; ne prenosite
+binarni fajl preveden s AVX2 na računar bez AVX2.
+
+### BVH4 i SIMD
+
+`src/bvh4.h` sadrži BVH sa **4 djeteta po čvoru**. Kutije 4 djeteta su zapisane po osama
+(`lo[x][0..3]`, `lo[y][0..3]`, ...), pa jedan AVX2 registar (4 `double` vrijednosti) drži istu
+osu sve 4 kutije i **jedna zraka se testira protiv 4 kutije odjednom**. Stablo je oko dvaput
+pliće, čvorovi su u jednom nizu (bez `shared_ptr` i virtualnog poziva po čvoru), a djeca se
+obilaze od bližeg ka daljem uz preskakanje kutija iza najbližeg pogotka.
+
+Varijanta se bira pri pokretanju (`raytracer` i `interactive`):
+
+| `--bvh`     | Šta je                                                                 |
+| ----------- | ---------------------------------------------------------------------- |
+| `binary`    | stari BVH (`bvh.h`), nepromijenjen, osnova za poređenje (podrazumijevano) |
+| `bvh4`      | BVH4, 4 kutije se testiraju jedna za drugom (skalarno)                  |
+| `bvh4-simd` | isto stablo i isti obilazak, 4 kutije jednom AVX2 instrukcijom          |
+
+`binary` → `bvh4` mjeri dobitak od nove strukture, `bvh4` → `bvh4-simd` dobitak samo od SIMD-a.
+BVH4 se gradi istim pravilima kao binarni BVH (podjela po sredini najduže ose), a zatim se
+binarno stablo sabija u 4-struko, pa sve tri varijante daju **bit po bit istu sliku**
+(provjereno za sve scene). AVX2 se uključuje u CMake-u opcijom `ENABLE_AVX2`, koja je
+podrazumijevano uključena na x86-64, a isključena na ARM-u (Apple M5). Bez AVX2 `--bvh
+bvh4-simd` izlazi s kodom 3 (skripte ga preskoče), a `binary` i `bvh4` rade svuda.
+
+```
+cmake -B build -DENABLE_AVX2=OFF     # build bez AVX2
+
+python3 tools/benchmark_raytracer.py --bvh binary
+python3 tools/benchmark_raytracer.py --bvh bvh4
+python3 tools/benchmark_raytracer.py --bvh bvh4-simd
+```
+
+Raniji `aabb::hit_simd` (jedna zraka, jedna kutija, 3 ose u registru) je uklonjen: koristio je
+3 od 4 mjesta registra, a pakovanje i horizontalni min/max su koštali koliko i ušteda (bez
+AVX2 zastavice se nije ni prevodio). `aabb::hit` je ponovo samo skalarni test.
 
 ---
 
@@ -456,6 +505,8 @@ python tools/benchmark_interactive_schedules.py --threads 8
 **`tools/benchmark_interactive.py` — thread scaling benchmark**
 
 Runs the interactive renderer with `--no-window` in `sequential` mode and in `openmp` mode with different `OMP_NUM_THREADS` values and a fixed schedule (`OMP_SCHEDULE`). It repeats each run, reads the `Reached N spp in X s` timing, takes the median and calculates speedup and efficiency relative to `--mode sequential`. The timing includes progressive rendering work but excludes scene construction. It writes the same kind of CSV as `tools/benchmark_raytracer.py` to `benchmarks/results/`, so `tools/merge_results.py` includes it (see [Mjerenje na svom računaru](#mjerenje-na-svom-računaru)).
+
+Both `tools/benchmark_raytracer.py` and `tools/benchmark_interactive.py` accept `--bvh binary|bvh4|bvh4-simd`, which is passed on to the program and used as the variant label in the CSV name (see [BVH4 i SIMD](#bvh4-i-simd)).
 
 ```cmd
 python tools/benchmark_interactive.py --width 400 --depth 10 --spp 50 --threads 1,2,4,8 --repeats 5 --schedule guided,1

@@ -20,7 +20,7 @@ Only the Python standard library is used (Python 3.8+), so it runs on macOS, Win
 Examples (run from the Project folder, after building in Release):
   python3 tools/benchmark_raytracer.py                # default measurement (about 10-30 min)
   python3 tools/benchmark_raytracer.py --quick        # small test that everything works (~1 min)
-  python3 tools/benchmark_raytracer.py --variant simd --build build-simd
+  python3 tools/benchmark_raytracer.py --bvh bvh4-simd   # BVH variant, see src/bvh4.h
   python3 tools/benchmark_raytracer.py --modes openmp --threads 1,2,4,8
 """
 
@@ -159,6 +159,8 @@ def run_once(exe, args, mode, threads, out_path):
     cmd = [exe, "--scene", str(args.scene), "--width", str(args.width), "--spp", str(args.spp),
            "--depth", str(args.depth), "--seed", str(args.seed), "--mode", mode,
            "--threads", str(threads), "--out", out_path or "none"]
+    if args.bvh:
+        cmd += ["--bvh", args.bvh]
     env = os.environ.copy()
     env["OMP_SCHEDULE"] = args.schedule     # the OpenMP schedule (raytracer uses schedule(runtime))
     p = subprocess.run(cmd, capture_output=True, text=True, cwd=PROJECT, env=env)
@@ -208,7 +210,10 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--build", default=None, help="CMake build folder (default: build/Release, build)")
     ap.add_argument("--config", default="Release", help="configuration subfolder for Visual Studio builds")
-    ap.add_argument("--variant", default="scalar", help="label of this build, e.g. scalar or simd")
+    ap.add_argument("--variant", default=None,
+                    help="label in the CSV name, default: the --bvh value, or scalar")
+    ap.add_argument("--bvh", default=None, choices=["binary", "bvh4", "bvh4-simd"],
+                    help="BVH of the program (--bvh), default: the program's (binary)")
     ap.add_argument("--modes", default="sequential,openmp")
     ap.add_argument("--threads", default=None, help="comma separated, default 1,2,4,... and all cores")
     ap.add_argument("--schedule", default="dynamic,1", help="OMP_SCHEDULE for --mode openmp")
@@ -221,6 +226,8 @@ def main():
     ap.add_argument("--quick", action="store_true", help="200x200, 10 spp, 1 repeat: check that it works")
     ap.add_argument("--out", default=os.path.join(PROJECT, "benchmarks", "results"))
     args = ap.parse_args()
+    if args.variant is None:
+        args.variant = args.bvh or "scalar"
 
     if args.quick:
         args.width, args.spp, args.repeats = 200, 10, 1
