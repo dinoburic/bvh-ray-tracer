@@ -71,6 +71,20 @@ add_executable(raytracer
 rt_compile_options(raytracer)
 
 # OpenMP podrska (opcionalno, program nece padati ukoliko OpenMP ne postoji)
+# macOS: Apple clang nema svoj OpenMP, a find_package ne pronalazi Homebrew libomp sam
+# (`brew install libomp`), pa mu se putanje daju ovdje. Bez ovoga se build tiho pravi bez OpenMP-a.
+if(APPLE AND NOT OpenMP_CXX_FLAGS)
+    find_program(BREW_EXECUTABLE brew)
+    if(BREW_EXECUTABLE)
+        execute_process(COMMAND ${BREW_EXECUTABLE} --prefix libomp
+                        OUTPUT_VARIABLE LIBOMP_PREFIX OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+        if(LIBOMP_PREFIX AND EXISTS "${LIBOMP_PREFIX}/lib/libomp.dylib")
+            set(OpenMP_CXX_FLAGS "-Xpreprocessor -fopenmp -I${LIBOMP_PREFIX}/include")
+            set(OpenMP_CXX_LIB_NAMES omp)
+            set(OpenMP_omp_LIBRARY "${LIBOMP_PREFIX}/lib/libomp.dylib")
+        endif()
+    endif()
+endif()
 find_package(OpenMP)
 
 if(OpenMP_CXX_FOUND)
