@@ -1,0 +1,41 @@
+SEQ total 12.107 s | row min 1.06 ms, mean 30.27 ms, max 82.49 ms, max/min 77.8x, CV 83 %
+SEQ bands (40 rows each, ms/row): 1.2 1.2 3.5 28.0 31.6 20.0 44.9 75.0 61.2 36.2
+PRED T= 4 equal cores: ideal 3.027 s | static 5.352 s (eff 57 %) | dynamic,1 3.031 s (eff 100 %)
+PRED T= 8 equal cores: ideal 1.513 s | static 3.460 s (eff 44 %) | dynamic,1 1.528 s (eff 99 %)
+PRED T=10 equal cores: ideal 1.211 s | static 2.999 s (eff 40 %) | dynamic,1 1.227 s (eff 99 %)
+RUN static     T= 4: 5.942 s speedup 2.04 eff  51 % | waiting at end 42.9 % of thread-time (first thread done at 0.13 s) | busy per thread 0.13..5.94 s | sum busy 13.56 s = 1.12x sequential work
+    rows per thread: 100 100 100 100
+    busy per thread: 0.13 2.84 4.64 5.94
+RUN static     T= 8: 4.289 s speedup 2.82 eff  35 % | waiting at end 54.3 % of thread-time (first thread done at 0.08 s) | busy per thread 0.08..4.29 s | sum busy 15.67 s = 1.29x sequential work
+    rows per thread: 50 50 50 50 50 50 50 50
+    busy per thread: 0.08 0.10 1.31 2.03 1.41 3.87 4.29 2.58
+RUN static     T=10: 3.931 s speedup 3.08 eff  31 % | waiting at end 56.5 % of thread-time (first thread done at 0.07 s) | busy per thread 0.07..3.93 s | sum busy 17.10 s = 1.41x sequential work
+    rows per thread: 40 40 40 40 40 40 40 40 40 40
+    busy per thread: 0.07 0.08 0.20 1.65 1.86 1.17 2.58 3.93 3.37 2.19
+RUN static,1   T= 4: 3.910 s speedup 3.10 eff  77 % | waiting at end  0.3 % of thread-time (first thread done at 3.89 s) | busy per thread 3.89..3.91 s | sum busy 15.59 s = 1.29x sequential work
+    rows per thread: 100 100 100 100
+    busy per thread: 3.91 3.89 3.89 3.90
+RUN static,1   T= 8: 2.515 s speedup 4.81 eff  60 % | waiting at end  1.7 % of thread-time (first thread done at 2.43 s) | busy per thread 2.43..2.52 s | sum busy 19.78 s = 1.63x sequential work
+    rows per thread: 50 50 50 50 50 50 50 50
+    busy per thread: 2.43 2.48 2.48 2.48 2.52 2.45 2.46 2.48
+RUN static,1   T=10: 2.199 s speedup 5.51 eff  55 % | waiting at end  2.3 % of thread-time (first thread done at 2.10 s) | busy per thread 2.10..2.20 s | sum busy 21.48 s = 1.77x sequential work
+    rows per thread: 40 40 40 40 40 40 40 40 40 40
+    busy per thread: 2.11 2.10 2.14 2.13 2.15 2.13 2.16 2.17 2.20 2.19
+RUN dynamic,1  T= 4: 4.136 s speedup 2.93 eff  73 % | waiting at end  0.4 % of thread-time (first thread done at 4.11 s) | busy per thread 4.11..4.14 s | sum busy 16.48 s = 1.36x sequential work
+    rows per thread: 100 100 100 100
+    busy per thread: 4.14 4.11 4.12 4.11
+RUN dynamic,1  T= 8: 2.491 s speedup 4.86 eff  61 % | waiting at end  0.7 % of thread-time (first thread done at 2.45 s) | busy per thread 2.45..2.49 s | sum busy 19.80 s = 1.64x sequential work
+    rows per thread: 51 49 50 51 54 49 49 47
+    busy per thread: 2.49 2.45 2.48 2.48 2.49 2.47 2.45 2.47
+RUN dynamic,1  T=10: 2.232 s speedup 5.42 eff  54 % | waiting at end  1.3 % of thread-time (first thread done at 2.18 s) | busy per thread 2.18..2.23 s | sum busy 22.04 s = 1.82x sequential work
+    rows per thread: 42 39 40 41 42 37 40 40 41 38
+    busy per thread: 2.23 2.21 2.19 2.20 2.23 2.18 2.20 2.21 2.19 2.20
+RUN guided,1   T= 4: 4.161 s speedup 2.91 eff  73 % | waiting at end  0.4 % of thread-time (first thread done at 4.13 s) | busy per thread 4.13..4.16 s | sum busy 16.58 s = 1.37x sequential work
+    rows per thread: 113 66 120 101
+    busy per thread: 4.13 4.16 4.16 4.13
+RUN guided,1   T= 8: 2.560 s speedup 4.73 eff  59 % | waiting at end  1.1 % of thread-time (first thread done at 2.51 s) | busy per thread 2.51..2.56 s | sum busy 20.26 s = 1.67x sequential work
+    rows per thread: 57 58 54 59 58 33 33 48
+    busy per thread: 2.56 2.51 2.56 2.52 2.51 2.56 2.52 2.53
+RUN guided,1   T=10: 2.370 s speedup 5.11 eff  51 % | waiting at end  1.0 % of thread-time (first thread done at 2.33 s) | busy per thread 2.33..2.37 s | sum busy 23.48 s = 1.94x sequential work
+    rows per thread: 49 47 44 43 42 27 26 47 43 32
+    busy per thread: 2.37 2.34 2.37 2.33 2.33 2.33 2.34 2.34 2.36 2.37

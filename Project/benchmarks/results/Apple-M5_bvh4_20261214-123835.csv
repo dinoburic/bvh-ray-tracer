@@ -1,0 +1,7 @@
+cpu,arch,os,compiler,build_type,openmp,physical_cores,logical_cores,performance_cores,efficiency_cores,memory_gb,variant,scene,width,spp,depth,seed,schedule,mode,threads,repeats,median_s,min_s,max_s,all_s,speedup,efficiency,image_check,date
+Apple M5,arm64,macOS 27.2.1,AppleClang 21.0.0.21000401,Release,off,10,10,4,6,16,bvh4,10,400,100,20,1,-,sequential,1,3,10.0772,10.0735,10.1800,10.1800 10.0772 10.0735,1.000,1.000,reference,20261214-123835
+Apple M5,arm64,macOS 27.2.1,AppleClang 21.0.0.21000401,Release,off,10,10,4,6,16,bvh4,10,400,100,20,1,"dynamic,1",openmp,1,3,10.0754,10.0421,10.0816,10.0816 10.0754 10.0421,1.000,1.000,identical,20261214-123835
+Apple M5,arm64,macOS 27.2.1,AppleClang 21.0.0.21000401,Release,off,10,10,4,6,16,bvh4,10,400,100,20,1,"dynamic,1",openmp,2,3,5.5060,5.4607,5.5872,5.4607 5.5060 5.5872,1.830,0.915,identical,20261214-123835
+Apple M5,arm64,macOS 27.2.1,AppleClang 21.0.0.21000401,Release,off,10,10,4,6,16,bvh4,10,400,100,20,1,"dynamic,1",openmp,4,3,3.2572,3.2061,3.2707,3.2061 3.2572 3.2707,3.094,0.773,identical,20261214-123835
+Apple M5,arm64,macOS 27.2.1,AppleClang 21.0.0.21000401,Release,off,10,10,4,6,16,bvh4,10,400,100,20,1,"dynamic,1",openmp,8,3,2.0995,2.0088,2.1011,2.0088 2.1011 2.0995,4.800,0.600,identical,20261214-123835
+Apple M5,arm64,macOS 27.2.1,AppleClang 21.0.0.21000401,Release,off,10,10,4,6,16,bvh4,10,400,100,20,1,"dynamic,1",openmp,10,3,1.8141,1.7904,1.8144,1.8144 1.8141 1.7904,5.555,0.555,identical,20261214-123835
