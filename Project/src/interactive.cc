@@ -31,7 +31,7 @@
 // Usage:  interactive [--width W] [--depth D] [--max-spp N] [--clamp C] [--keep-motion PX]
 //                     [--history-cap N] [--move-history N] [--no-reproject]
 //                     [--move-test DEG [--after-spp K]] [--out DIR]
-//                     [--mode M] [--refresh-hz N] [--no-window]
+//                     [--mode M] [--refresh-hz N] [--bvh B] [--no-window]
 //
 // Controls:  mouse drag / arrow keys  orbit the camera     W / S or scroll  zoom in / out
 //            V  show image / motion vectors                R  reset view
@@ -97,6 +97,7 @@ struct settings {
     render_mode mode        = render_mode::sequential;
 #endif
     int         refresh_hz  = 30;     // redraw the window at most this often while rendering
+    bvh_kind    bvh         = bvh_kind::binary;   // --bvh, see bvh4.h
 };
 
 static void print_usage() {
@@ -126,6 +127,7 @@ static void print_usage() {
         "                    or sequential\n"
         "  --refresh-hz N    redraw the window at most N times per second while rendering\n"
         "                    (default 30)\n"
+        "  --bvh B           binary (default), bvh4 or bvh4-simd (needs an AVX2 build)\n"
         "  --no-window       accumulate at the starting view, print timings, save PNG, exit\n";
 }
 
@@ -156,6 +158,7 @@ static bool parse_args(int argc, char** argv, settings& s) {
         else if (arg == "--seed")         ok = next_int(s.seed);
         else if (arg == "--refresh-hz")   ok = next_int(s.refresh_hz);
         else if (arg == "--mode" && a + 1 < argc) ok = parse_render_mode(argv[++a], s.mode);
+        else if (arg == "--bvh" && a + 1 < argc)  ok = parse_bvh_kind(argv[++a], s.bvh);
         else if (arg == "--no-reproject") s.reproject = false;
         else if (arg == "--no-window")    s.window = false;
         else if (arg == "--out" && a + 1 < argc) s.out_dir = argv[++a];
@@ -534,7 +537,14 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    std::clog << "Building scene and BVH...\n";
+    if (s.bvh == bvh_kind::bvh4_simd && !bvh4_simd_available()) {
+        std::cerr << "ERROR: --bvh bvh4-simd is not available in this build (built without AVX2,"
+                     " see ENABLE_AVX2 in CMakeLists.txt).\n";
+        return 3;
+    }
+    selected_bvh_kind() = s.bvh;   // before the scene is built: make_bvh() reads it
+
+    std::clog << "Building scene and BVH (" << bvh_kind_name(s.bvh) << ")...\n";
     hittable_list world = final_scene_world();
     if (s.seed != 0) rtw_seed(unsigned(s.seed));   // after the scene: same boxes, other noise
 
