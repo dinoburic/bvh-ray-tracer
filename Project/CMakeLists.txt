@@ -48,6 +48,7 @@ endfunction()
 add_executable(raytracer
     src/main.cc
     src/parallel_render.h
+    src/make_dirs.h
     src/external/stb_image.h
     src/aabb.h
     src/bvh.h
@@ -139,6 +140,7 @@ if(BUILD_ANIMATION)
     add_executable(animation
         src/animation.cc
         src/gl_display.h
+        src/make_dirs.h
         src/scenes.h
         src/camera.h
         src/color.h
@@ -153,6 +155,7 @@ if(BUILD_ANIMATION)
     add_executable(interactive
         src/interactive.cc
         src/gl_display.h
+        src/make_dirs.h
         src/scenes.h
         src/camera.h
         src/color.h

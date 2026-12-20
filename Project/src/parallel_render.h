@@ -10,7 +10,7 @@
 // exactly the same image as the sequential one; tools/benchmark_raytracer.py checks this.
 //
 //   render_sequential  - one thread, row after row (the baseline)
-//   render_openmp      - OpenMP, rows split by OMP_SCHEDULE
+//   render_openmp      - OpenMP, rows split by OMP_SCHEDULE (dynamic,1 if it is not set)
 //
 // A hand-written std::thread variant (static / dynamic / guided, rows or tiles) was measured
 // too: it was never faster than OpenMP, so only OpenMP is kept (see README.md).
@@ -27,6 +27,7 @@
 #include "camera.h"
 #include "hittable.h"
 
+#include <cstdlib>
 #include <string>
 #include <vector>
 
@@ -58,8 +59,27 @@ inline bool render_sequential(const camera& cam, const hittable& world,
 }
 
 
+// True if the environment variable OMP_SCHEDULE is set (and not empty).
+// (MSVC warns about getenv and prefers _dupenv_s, which other compilers do not have.)
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable: 4996)
+#endif
+inline bool omp_schedule_is_set() {
+    const char* value = std::getenv("OMP_SCHEDULE");
+    return value != nullptr && value[0] != '\0';
+}
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
+
+
 // OpenMP (Osoba 2): the rows are split between `threads` OpenMP threads (0 = all of them).
-// schedule(runtime) takes the schedule from OMP_SCHEDULE (static, dynamic,c or guided,c).
+// If OMP_SCHEDULE is set, schedule(runtime) takes the schedule from it (static, dynamic,c or
+// guided,c). If it is not set, the rows are split by schedule(dynamic, 1): without it the
+// runtime would use static, one block of height/T rows per thread, and the threads with the
+// cheap background rows at the top of the image would wait for the others (Checkpoint 5).
+// MSVC's OpenMP 2.0 has no omp_set_schedule(), so there are two loops (as in interactive.cc).
 // The work units are whole rows: square tiles were measured too and were slower.
 // Without OpenMP the project still builds, and this variant returns false.
 inline bool render_openmp(const camera& cam, const hittable& world,
@@ -73,9 +93,14 @@ inline bool render_openmp(const camera& cam, const hittable& world,
     const int thread_count =
         (threads > 0) ? threads : omp_get_max_threads();
 
-    #pragma omp parallel for num_threads(thread_count) schedule(runtime)
-    for (int j = 0; j < height; j++) {
-        cam.render_row(j, world, &image[size_t(j) * width], seed);
+    if (omp_schedule_is_set()) {
+        #pragma omp parallel for num_threads(thread_count) schedule(runtime)
+        for (int j = 0; j < height; j++)
+            cam.render_row(j, world, &image[size_t(j) * width], seed);
+    } else {
+        #pragma omp parallel for num_threads(thread_count) schedule(dynamic, 1)
+        for (int j = 0; j < height; j++)
+            cam.render_row(j, world, &image[size_t(j) * width], seed);
     }
 
     return true;

@@ -23,6 +23,7 @@
 #include "texture.h"
 #include "scenes.h"
 #include "parallel_render.h"
+#include "make_dirs.h"
 
 #include <algorithm>
 #include <chrono>
@@ -392,8 +393,9 @@ static void print_usage() {
         "  --depth D      max ray depth (default: the scene's)\n"
         "  --mode M       sequential (default) or openmp\n"
         "  --threads T    number of OpenMP threads, 0 = all hardware threads\n"
+        "                 (the OpenMP schedule is taken from OMP_SCHEDULE, e.g. guided,1;\n"
+        "                 if it is not set, dynamic,1)\n"
         "  --bvh B        binary (default), bvh4 or bvh4-simd (needs an AVX2 build), see bvh4.h\n"
-        "                 (the OpenMP schedule is taken from OMP_SCHEDULE, e.g. dynamic,1)\n"
         "  --seed S       random seed of the samples (the scene itself stays the same)\n"
         "  --out FILE     write the PPM image to FILE; - = standard output (default),\n"
         "                 none = do not write it (for time measurements)\n"
@@ -491,6 +493,7 @@ int main(int argc, char** argv) {
     if (s.out == "-") {
         write_ppm(std::cout, image, width, height);
     } else if (s.out != "none") {
+        make_parent_dirs(s.out);   // e.g. creates output/ for --out output/image.ppm
         std::ofstream file(s.out);
         if (!write_ppm(file, image, width, height)) {
             std::cerr << "ERROR: could not write " << s.out << "\n";

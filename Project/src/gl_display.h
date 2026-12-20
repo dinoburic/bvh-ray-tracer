@@ -16,30 +16,11 @@
 #include <iostream>
 #include <string>
 
-#ifdef _WIN32
-#include <direct.h>
-#else
-#include <sys/stat.h>
-#endif
+#include "make_dirs.h"   // make_dirs(): folders for the PNG files
 
 #ifndef GL_CLAMP_TO_EDGE
 #define GL_CLAMP_TO_EDGE 0x812F   // missing from the OpenGL 1.1 header on Windows
 #endif
-
-
-// Creates every folder along the path (like "mkdir -p").
-inline void make_dirs(const std::string& path) {
-    for (size_t i = 1; i <= path.size(); i++) {
-        if (i == path.size() || path[i] == '/' || path[i] == '\\') {
-            std::string part = path.substr(0, i);
-#ifdef _WIN32
-            _mkdir(part.c_str());
-#else
-            mkdir(part.c_str(), 0755);
-#endif
-        }
-    }
-}
 
 
 class gl_display {

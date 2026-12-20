@@ -6,6 +6,10 @@ Path tracer u C++-u, rađen prema knjizi _Ray Tracing: The Next Week_ (Peter Shi
 
 _Finalna scena (`--scene 10`) na kojoj su rađena sva mjerenja: pod od kutija, staklene i metalne sfere, sfera s Perlin teksturom, Zemlja (`earthmap.jpg`), plava staklena sfera s maglom unutra, oblak malih sfera i jedno svjetlo._
 
+**📄 Finalni izvještaj:** [`docs/finalni izvjestaj/Finalni Izvjestaj - BVH Ray Tracer.pdf`](<docs/finalni izvjestaj/Finalni Izvjestaj - BVH Ray Tracer.pdf>): pregled cijelog projekta, najbolja paralelna i SIMD verzija, mjerenja i objašnjenja.
+
+**Brzi start (Windows, Visual Studio):** iz foldera `Project/` pokrenuti `cmake -B build`, zatim `cmake --build build --config Release`, pa `build\Release\raytracer.exe --mode openmp --threads 0 --spp 100 --out output\slika.ppm`. Detalji su u odjeljku [Build](#build).
+
 ## Sadržaj
 
 - [Šta je urađeno](#šta-je-urađeno)
@@ -22,7 +26,7 @@ _Finalna scena (`--scene 10`) na kojoj su rađena sva mjerenja: pod od kutija, s
 
 ## Šta je urađeno
 
-Projekat je rađen u pet faza (checkpointa). Izvještaji su u folderu [`docs/`](docs/).
+Projekat je rađen u pet faza (checkpointa) i završen finalnim izvještajem. Svi izvještaji (PDF i izvorni Markdown/Word) su u folderu [`docs/`](docs/).
 
 | Faza | Šta je urađeno |
 | ---- | -------------- |
@@ -31,10 +35,23 @@ Projekat je rađen u pet faza (checkpointa). Izvještaji su u folderu [`docs/`](
 | **Checkpoint 3** | Animacija kamere u **GLFW** prozoru, interaktivni pregled s vremenskom (progresivnom) akumulacijom, profilisanje (Apple Instruments, AMD uProf), `--clamp`, izbacivanje velike sfere magle. |
 | **Checkpoint 4** | Reprojekcija akumulirane slike pomoću **motion vektora** i odluka po kvadrantima; zajednički temelj za paralelizaciju (generator slučajnih brojeva po niti, sjeme po redu, pa paralelna slika mora biti **bit po bit ista** kao sekvencijalna); prva **OpenMP** verzija; prvi (neuspješni) SIMD test kutije. |
 | **Checkpoint 5** | Ručna paralelizacija sa `std::thread` i poređenje s OpenMP-om (OpenMP je jednako brz, pa je zadržan samo on); popravka OpenMP verzije `interactive`-a (jedna paralelna petlja po prolazu); mjerenje 13 OpenMP rasporeda; analiza zašto efikasnost pada s brojem niti; **BVH4 sa AVX2 SIMD** testom 4 kutije odjednom; skripte za mjerenje. |
+| **Finalni izvještaj** | Pregled svih faza, najbolja paralelna verzija (OpenMP po redovima, mali komadi posla) i najbolja vektorizacija (BVH4 + AVX2), ukupno ubrzanje i zašto ubrzanje nije linearno (`docs/finalni izvjestaj/`). |
 
 ## Najvažniji rezultati
 
 Sve slike paralelnih i SIMD verzija su **bit po bit iste** kao sekvencijalna (`image_check = identical` u CSV-ovima).
+
+**Ukupno ubrzanje u odnosu na sekvencijalnu verziju** (jedna nit, binarni BVH, bez SIMD-a; finalna scena 400×400, 100 spp, dubina 20):
+
+| Šta je uključeno | Intel i5-1135G7 | Apple M5 |
+| ---------------- | --------------: | -------: |
+| sekvencijalno (osnova) | 29,77 s | 11,38 s |
+| samo SIMD (BVH4 + AVX2, 1 nit) | **1,47×** | — (nema AVX2) |
+| samo OpenMP (binarni BVH) | 3,21× (8 niti) | 5,31× (10 niti) |
+| BVH4 + OpenMP | 3,74× (8 niti) | **6,28×** (10 niti, 1,81 s) |
+| **BVH4 + AVX2 SIMD + OpenMP** | **4,41×** (8 niti, 6,75 s) | — |
+
+Sam BVH (u odnosu na provjeru svih objekata bez BVH-a) skraćuje renderovanje finalne scene oko 38 puta (finalni izvještaj).
 
 **OpenMP, finalna scena 400×400, 100 spp, dubina 20, raspored `dynamic,1`:**
 
@@ -116,7 +133,7 @@ GCC i clang imaju OpenMP (za clang može trebati paket `libomp-dev`).
 
 ## Pokretanje: `raytracer`
 
-Iz foldera `Project/` (inače se ne nađe tekstura `images/earthmap.jpg`). Prvo jednom napravi folder za slike: `mkdir output`.
+Iz foldera `Project/` (tekstura `images/earthmap.jpg` se traži u `images/` i u roditeljskim folderima, pa radi i iz `build\Release`). Folder za sliku (npr. `output`) program napravi sam.
 
 ```
 # Windows (cmd ili PowerShell)
@@ -157,22 +174,24 @@ Scene 3, 9 i 10 koriste `images/earthmap.jpg`.
 
 ## OpenMP: niti i raspored
 
-`--mode openmp` dijeli **redove slike** među nitima jednom petljom `#pragma omp parallel for schedule(runtime)`. Raspored se bira varijablom okruženja `OMP_SCHEDULE`. **Postavi `dynamic,1`**: bez varijable OpenMP koristi `static` (jedan blok redova po niti), koji je ovdje znatno sporiji (vidi [Najvažniji rezultati](#najvažniji-rezultati)).
+`--mode openmp` dijeli **redove slike** među nitima jednom petljom `#pragma omp parallel for schedule(runtime)`. Raspored se bira varijablom okruženja `OMP_SCHEDULE` (npr. `static,1`, `guided,1`). **Ako varijabla nije postavljena, program koristi `dynamic,1`**, jer je `static` (jedan blok redova po niti, podrazumijevan u OpenMP-u) ovdje znatno sporiji (vidi [Najvažniji rezultati](#najvažniji-rezultati)).
 
 ```
-# Windows (cmd)
-set OMP_SCHEDULE=dynamic,1
+# Windows (cmd ili PowerShell): sve logičke jezgre, raspored dynamic,1
 build\Release\raytracer.exe --mode openmp --threads 0 --spp 100 --out output\openmp.ppm
+build\Release\raytracer.exe --mode sequential --spp 100 --out output\seq.ppm
 
-# Windows (PowerShell)
-$env:OMP_SCHEDULE="dynamic,1"
-build\Release\raytracer.exe --mode openmp --threads 0 --spp 100 --out output\openmp.ppm
+# Windows, drugi raspored: cmd
+set OMP_SCHEDULE=static,1
+# Windows, drugi raspored: PowerShell
+$env:OMP_SCHEDULE="static,1"
 
 # macOS / Linux
-OMP_SCHEDULE=dynamic,1 ./build/Release/raytracer --mode openmp --threads 0 --spp 100 --out output/openmp.ppm
+./build/Release/raytracer --mode openmp --threads 0 --spp 100 --out output/openmp.ppm
+OMP_SCHEDULE=static,1 ./build/Release/raytracer --mode openmp --threads 0 --spp 100 --out output/openmp.ppm
 ```
 
-Svaki red ima svoje sjeme slučajnih brojeva, pa je slika ista za svaki broj niti i svaki raspored, i ista kao `--mode sequential`. To se može provjeriti hešom (`certutil -hashfile output\openmp.ppm SHA256` na Windowsu, `shasum -a 256 output/*.ppm` na macOS-u).
+Svaki red ima svoje sjeme slučajnih brojeva, pa je slika ista za svaki broj niti i svaki raspored, i ista kao `--mode sequential`. To se može provjeriti hešom (`certutil -hashfile output\openmp.ppm SHA256` i `certutil -hashfile output\seq.ppm SHA256` na Windowsu, `shasum -a 256 output/*.ppm` na macOS-u).
 
 `interactive` koristi OpenMP podrazumijevano (`--mode openmp`) i raspored `dynamic,1` ako `OMP_SCHEDULE` nije postavljen; broj niti se bira sa `OMP_NUM_THREADS`.
 
@@ -193,7 +212,6 @@ Ručna verzija sa `std::thread` (statička, dinamička i guided podjela, po redo
 **Pokretanje (Windows / x86-64, AVX2 je uključen sam):**
 
 ```
-set OMP_SCHEDULE=dynamic,1
 build\Release\raytracer.exe --spp 100 --bvh binary    --out output\binary.ppm
 build\Release\raytracer.exe --spp 100 --bvh bvh4      --out output\bvh4.ppm
 build\Release\raytracer.exe --spp 100 --bvh bvh4-simd --out output\bvh4simd.ppm
@@ -306,7 +324,7 @@ Svako builda kod kod sebe; binarni fajl preveden s AVX2 ne radi na računaru bez
 ## Struktura projekta
 
 ```
-docs/                 <- izvještaji po checkpointima (PDF + izvor), slike za README
+docs/                 <- finalni izvještaj i izvještaji po checkpointima (PDF + izvor), slike za README
 Project/
 ├── CMakeLists.txt
 ├── src/
