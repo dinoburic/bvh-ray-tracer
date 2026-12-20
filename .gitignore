@@ -468,3 +468,10 @@ Project/benchmark_results
 # SIMD assignment - generated build and diagnostic files
 Project/build-clang-*/
 Project/clang-vectorization.txt
+
+# Lokalni alati tima (skill za izvještaje) - nisu dio projekta
+.claude/
+
+# Dodatni lokalni build folderi i Instruments profili
+Project/build-*/
+*.trace/

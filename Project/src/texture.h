@@ -32,7 +32,7 @@ class solid_color : public texture {
 
     solid_color(double red, double green, double blue) : solid_color(color(red,green,blue)) {}
 
-    color value(double u, double v, const point3& p) const override {
+    color value(double /*u*/, double /*v*/, const point3& /*p*/) const override {
         return albedo;
     }
 
@@ -74,7 +74,7 @@ class image_texture : public texture {
   public:
     image_texture(const char* filename) : image(filename) {}
 
-    color value(double u, double v, const point3& p) const override {
+    color value(double u, double v, const point3& /*p*/) const override {
         // If we have no texture data, then return solid cyan as a debugging aid.
         if (image.height() <= 0) return color(0,1,1);
 
@@ -102,7 +102,7 @@ class noise_texture : public texture {
   public:
     noise_texture(double scale) : scale(scale) {}
 
-    color value(double u, double v, const point3& p) const override {
+    color value(double /*u*/, double /*v*/, const point3& p) const override {
         return color(.5, .5, .5) * (1 + std::sin(scale * p.z() + 10 * noise.turb(p, 7)));
     }
 
