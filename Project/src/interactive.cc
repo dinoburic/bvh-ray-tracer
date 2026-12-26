@@ -6,6 +6,10 @@
 // so the image appears after the first pass and gets less noisy over time (noise falls as
 // 1/sqrt(N)).
 //
+// SCENES (--scene). 10 = the final scene of the book (default). 11 = the neon coast
+// (neon_coast/scene_neon_coast.h): traced with its path tracer and shown with the tone mapping
+// of the still image (postprocess.h, without bloom); the camera orbits the point in focus.
+//
 // REPROJECTION WITH MOTION VECTORS. When the camera moves, the old samples are not thrown away.
 // For every pixel we keep a small "G-buffer": the world position of the first surface that the
 // ray through the pixel center hits. After a camera move, every pixel of the NEW view is traced
@@ -28,13 +32,14 @@
 // reprojects and starts a new one. sequential: the same loop on the main thread only. GLFW and
 // OpenGL are only ever called from the main thread.
 //
-// Usage:  interactive [--width W] [--depth D] [--max-spp N] [--clamp C] [--keep-motion PX]
+// Usage:  interactive [--scene N] [--width W] [--depth D] [--max-spp N] [--clamp C] [--keep-motion PX]
 //                     [--history-cap N] [--move-history N] [--no-reproject]
 //                     [--move-test DEG [--after-spp K]] [--out DIR]
-//                     [--mode M] [--refresh-hz N] [--bvh B] [--no-window]
+//                     [--mode M] [--refresh-hz N] [--bvh B] [--no-window] [--fullscreen]
 //
 // Controls:  mouse drag / arrow keys  orbit the camera     W / S or scroll  zoom in / out
 //            V  show image / motion vectors                R  reset view
+//            F  full screen on / off
 //            P  save PNG                                   ESC or Q  quit
 //
 // --clamp C limits the brightness of every single sample to C (firefly clamping). Rare, very
@@ -52,6 +57,8 @@
 
 #include "camera.h"
 #include "scenes.h"
+#include "postprocess.h"
+#include "neon_coast/scene_neon_coast.h"
 
 // Third-party header: no warnings from it with Visual C++ /W4 (as in rtw_stb_image.h).
 #ifdef _MSC_VER
@@ -85,8 +92,9 @@
 //----------------------------------------------------------------------------------------------
 
 struct settings {
-    int         width       = 400;    // image width = height (the scene is square)
-    int         depth       = 20;     // max ray bounces
+    int         scene       = 10;     // 10 = final scene of the book, 11 (or 12) = neon coast
+    int         width       = 0;      // image width, 0 = the scene's (10: 400x400, 11: 640x360)
+    int         depth       = 0;      // max ray bounces, 0 = the scene's (10: 20, 11: 10)
     int         max_spp     = 1000;   // stop accumulating after this many samples per pixel
     double      clamp       = 0;      // max brightness of one sample, 0 = no clamping
     bool        reproject   = true;   // false = clear the whole buffer on every camera move
@@ -98,6 +106,7 @@ struct settings {
     int         seed        = 0;      // seed for the samples (the scene is built before it), 0 = default
     std::string out_dir     = "output";
     bool        window      = true;
+    bool        fullscreen  = false;  // cover the screen and render at its resolution
 #ifdef _OPENMP
     render_mode mode        = render_mode::openmp;      // default as before: OpenMP if built in
 #else
@@ -110,8 +119,10 @@ struct settings {
 static void print_usage() {
     std::clog <<
         "Usage: interactive [options]\n"
-        "  --width W         image width/height in pixels (default 400)\n"
-        "  --depth D         max ray depth (default 20)\n"
+        "  --scene N         10 = final scene (default), 11 = neon coast (16:9, shown with the\n"
+        "                    tone mapping of the still image, without bloom; 12 = the same)\n"
+        "  --width W         image width in pixels (default 400 for scene 10, 640 for 11)\n"
+        "  --depth D         max ray depth (default 20 for scene 10, 10 for 11)\n"
         "  --max-spp N       stop accumulating at N samples per pixel (default 1000)\n"
         "  --clamp C         limit the brightness of each sample to C, removes bright dots\n"
         "                    (fireflies) but darkens slightly; try 3 (default 0 = off)\n"
@@ -135,7 +146,9 @@ static void print_usage() {
         "  --refresh-hz N    redraw the window at most N times per second while rendering\n"
         "                    (default 30)\n"
         "  --bvh B           binary (default), bvh4 or bvh4-simd (needs an AVX2 build)\n"
-        "  --no-window       accumulate at the starting view, print timings, save PNG, exit\n";
+        "  --no-window       accumulate at the starting view, print timings, save PNG, exit\n"
+        "  --fullscreen      cover the whole screen; the image gets the screen's aspect ratio\n"
+        "                    and, unless --width is given, its resolution (in screen points)\n";
 }
 
 static bool parse_args(int argc, char** argv, settings& s) {
@@ -153,7 +166,8 @@ static bool parse_args(int argc, char** argv, settings& s) {
         };
 
         bool ok = true;
-        if      (arg == "--width")        ok = next_int(s.width);
+        if      (arg == "--scene")        ok = next_int(s.scene);
+        else if (arg == "--width")        ok = next_int(s.width);
         else if (arg == "--depth")        ok = next_int(s.depth);
         else if (arg == "--max-spp")      ok = next_int(s.max_spp);
         else if (arg == "--clamp")        ok = next_double(s.clamp);
@@ -168,14 +182,16 @@ static bool parse_args(int argc, char** argv, settings& s) {
         else if (arg == "--bvh" && a + 1 < argc)  ok = parse_bvh_kind(argv[++a], s.bvh);
         else if (arg == "--no-reproject") s.reproject = false;
         else if (arg == "--no-window")    s.window = false;
+        else if (arg == "--fullscreen")   s.fullscreen = true;
         else if (arg == "--out" && a + 1 < argc) s.out_dir = argv[++a];
         else ok = false;
 
         if (!ok) return false;
     }
-    return s.width > 0 && s.depth > 0 && s.max_spp > 0 && s.clamp >= 0 &&
+    return (s.scene == 10 || s.scene == 11 || s.scene == 12) &&
+           s.width >= 0 && s.depth >= 0 && s.max_spp > 0 && s.clamp >= 0 &&
            s.keep_motion >= 0 && s.history_cap >= 0 && s.move_history >= 0 && s.after_spp >= 0 &&
-           s.refresh_hz > 0;
+           s.refresh_hz > 0 && !(s.fullscreen && !s.window);
 }
 
 
@@ -187,13 +203,18 @@ struct orbit_camera {
     point3 target;
     double yaw, pitch, radius;   // angles in radians
 
-    // Starting view = the camera of the still image (lookfrom (478,278,-600), lookat (278,278,0)).
+    // Starting view and limits, set by the scene (defaults: the final scene of the book).
+    point3 start_from = point3(478, 278, -600), start_at = point3(278, 278, 0);
+    double min_radius = 100, max_radius = 3000;
+    double min_height = -infinity;   // the camera never goes below this height (y)
+
+    // Starting view = the camera of the still image.
     void reset() {
-        target = point3(278, 278, 0);
-        vec3 offset(200, 0, -600);
+        target = start_at;
+        vec3 offset = start_from - start_at;
         radius = offset.length();
         yaw    = std::atan2(offset.z(), offset.x());
-        pitch  = 0;
+        pitch  = std::asin(offset.y() / radius);
     }
 
     point3 position() const {
@@ -205,10 +226,18 @@ struct orbit_camera {
     void rotate(double d_yaw, double d_pitch) {
         yaw  += d_yaw;
         pitch = std::max(degrees_to_radians(-85), std::min(degrees_to_radians(85), pitch + d_pitch));
+        keep_above_ground();
     }
 
     void zoom(double factor) {
-        radius = std::max(100.0, std::min(3000.0, radius * factor));
+        radius = std::max(min_radius, std::min(max_radius, radius * factor));
+        keep_above_ground();
+    }
+
+    // Raises the camera if it would go below min_height (the street of the neon coast).
+    void keep_above_ground() {
+        double s = (min_height - target.y()) / radius;
+        if (s > -1) pitch = std::max(pitch, std::asin(std::min(1.0, s)));
     }
 };
 
@@ -250,6 +279,7 @@ struct accumulator {
     std::vector<point3> gpos;    // G-buffer: world position seen through the pixel center
     std::vector<char>   ghit;    // G-buffer: 1 = surface, 0 = background
 
+    const post_settings*       post = nullptr;       // HDR scene: tone mapping of postprocess.h
     std::vector<double>        motion_x, motion_y;   // last motion vectors (new - old pixel)
     std::vector<char>          has_history;          // pixel got history in the last reprojection
     quadrant_stats             quadrants[4];
@@ -397,7 +427,15 @@ struct accumulator {
     }
 
     void pixel_to_bytes(int k, unsigned char* out) const {
-        color_to_bytes(count[k] > 0 ? sum[k] / count[k] : color(0,0,0), out);
+        color c = count[k] > 0 ? sum[k] / count[k] : color(0,0,0);
+        if (post) {
+            // The same look as the still image (exposure, contrast, ACES, grading, vignette);
+            // bloom is left out, it needs the whole image.
+            color g = grade_pixel(post->exposure * c, k % width, k / width, width, height, *post);
+            for (int i = 0; i < 3; i++) out[i] = static_cast<unsigned char>(255.0 * g[i] + 0.5);
+            return;
+        }
+        color_to_bytes(c, out);
     }
 
     void to_bytes(std::vector<unsigned char>& rgb) const {
@@ -551,21 +589,58 @@ int main(int argc, char** argv) {
     }
     selected_bvh_kind() = s.bvh;   // before the scene is built: make_bvh() reads it
 
+    const bool neon = s.scene != 10;
+
+    // --fullscreen: the image gets the shape of the screen and, by default, its resolution.
+    double screen_aspect = 0;
+    if (s.fullscreen) {
+        int sw = 0, sh = 0;
+        if (gl_display::screen_size(sw, sh) && sw > 0 && sh > 0) {
+            screen_aspect = double(sw) / sh;
+            if (s.width == 0) s.width = sw;
+        } else {
+            std::cerr << "Could not read the screen size, using a normal window.\n";
+            s.fullscreen = false;
+        }
+    }
+    if (s.width == 0) s.width = neon ? 640 : 400;
+    if (s.depth == 0) s.depth = neon ? 10 : 20;
+
     std::clog << "Building scene and BVH (" << bvh_kind_name(s.bvh) << ")...\n";
-    hittable_list world = final_scene_world();
-    if (s.seed != 0) rtw_seed(unsigned(s.seed));   // after the scene: same boxes, other noise
-
+    hittable_list world;
     camera cam;
-    cam.aspect_ratio      = 1.0;
-    cam.image_width       = s.width;
-    cam.samples_per_pixel = 1;          // one sample per pass, the passes are averaged
-    cam.max_depth         = s.depth;
-    cam.background        = color(0,0,0);
-    cam.vfov              = 40;
-    cam.vup               = vec3(0,1,0);
-    cam.defocus_angle     = 0;
-
     orbit_camera orbit;
+    nc::neon_coast_result neon_scene;   // keeps the lights alive (cam.lighting points into it)
+    if (neon) {
+        neon_scene = nc::build_neon_coast(s.width, 1, s.depth, true);
+        world = neon_scene.world;
+        cam = neon_scene.cam;
+        cam.lighting = neon_scene.lighting.get();
+        cam.defocus_angle = 0;          // a sharp image: the reprojection needs exact hits
+        // Orbit around the point in focus (near the red car), not the far end of the street:
+        // the starting view is the same, but a mouse drag circles the car.
+        orbit.start_from = cam.lookfrom;
+        orbit.start_at   = cam.lookfrom + cam.focus_dist * unit_vector(cam.lookat - cam.lookfrom);
+        orbit.min_radius = 2;
+        orbit.max_radius = 60;
+        orbit.min_height = 0.4;         // stay above the street
+    } else {
+        world = final_scene_world();
+        cam.aspect_ratio      = 1.0;
+        cam.image_width       = s.width;
+        cam.max_depth         = s.depth;
+        cam.background        = color(0,0,0);
+        cam.vfov              = 40;
+        cam.vup               = vec3(0,1,0);
+        cam.defocus_angle     = 0;
+    }
+    if (s.seed != 0) rtw_seed(unsigned(s.seed));   // after the scene: same scene, other noise
+    cam.samples_per_pixel = 1;          // one sample per pass, the passes are averaged
+    if (screen_aspect > 0) {
+        cam.aspect_ratio = screen_aspect;   // the vertical field of view stays the same
+        cam.image_width  = s.width;
+    }
+
     orbit.reset();
     cam.lookfrom = orbit.position();
     cam.lookat   = orbit.target;
@@ -576,6 +651,7 @@ int main(int argc, char** argv) {
 
     accumulator acc;
     acc.init(width, height);
+    if (neon) acc.post = &neon_scene.post;
     if (s.reproject) acc.fill_gbuffer(cam, world);
 
     std::vector<unsigned char> rgb(width * height * 3, 0);      // displayed average
@@ -657,6 +733,7 @@ int main(int argc, char** argv) {
                 case GLFW_KEY_Q:     view.request_close();    return;
                 case GLFW_KEY_P:     save_request = true;     return;
                 case GLFW_KEY_V:     show_motion = !show_motion; return;
+                case GLFW_KEY_F:     view.toggle_fullscreen(); return;
                 case GLFW_KEY_LEFT:  orbit.rotate(-step, 0);  break;
                 case GLFW_KEY_RIGHT: orbit.rotate(+step, 0);  break;
                 case GLFW_KEY_UP:    orbit.rotate(0, +step);  break;
@@ -677,7 +754,7 @@ int main(int argc, char** argv) {
             camera_moved = true;
         };
 
-        if (!view.open(width, height, "BVH Ray Tracer - interactive", false)) {
+        if (!view.open(width, height, "BVH Ray Tracer - interactive", false, s.fullscreen)) {
             std::clog << "Continuing without a window.\n";
             s.window = false;
         }
@@ -710,7 +787,7 @@ int main(int argc, char** argv) {
     std::clog << "\n";
     if (s.window)
         std::clog << "Mouse drag / arrows: orbit   W/S or scroll: zoom   V: motion vectors   "
-                     "R: reset   P: save PNG   ESC: quit\n";
+                     "R: reset   F: full screen   P: save PNG   ESC: quit\n";
 
     // Updates the window title and redraws the current image.
     auto refresh_window = [&]() {

@@ -68,6 +68,20 @@ add_executable(raytracer
     src/sphere.h
     src/texture.h
     src/vec3.h
+    # neon coast (scenes 11/12)
+    src/capsule.h
+    src/lights.h
+    src/mesh.h
+    src/path_tracer.h
+    src/postprocess.h
+    src/proc_noise.h
+    src/sky.h
+    src/triangle.h
+    src/neon_coast/nc_city.h
+    src/neon_coast/nc_core.h
+    src/neon_coast/nc_materials.h
+    src/neon_coast/nc_props.h
+    src/neon_coast/scene_neon_coast.h
 )
 rt_compile_options(raytracer)
 
@@ -162,6 +176,8 @@ if(BUILD_ANIMATION)
         src/rtweekend.h
         src/parallel_render.h
         src/bvh4.h
+        src/postprocess.h
+        src/neon_coast/scene_neon_coast.h
         src/external/stb_image_write.h
     )
     target_link_libraries(interactive PRIVATE glfw OpenGL::GL Threads::Threads)
@@ -169,5 +185,28 @@ if(BUILD_ANIMATION)
 
     if(OpenMP_CXX_FOUND)
         target_link_libraries(interactive PRIVATE OpenMP::OpenMP_CXX)
+    endif()
+
+    # Walkthrough of the neon coast: free flight with reprojection, denoising and a display
+    # warp, all on the CPU. --mode openmp (OpenMP, if found) or sequential.
+    add_executable(walkthrough
+        src/walkthrough.cc
+        src/walk/walk_camera.h
+        src/walk/walk_hud.h
+        src/walk/walk_render.h
+        src/gl_display.h
+        src/make_dirs.h
+        src/parallel_render.h
+        src/bvh4.h
+        src/path_tracer.h
+        src/postprocess.h
+        src/neon_coast/scene_neon_coast.h
+        src/external/stb_image_write.h
+    )
+    target_link_libraries(walkthrough PRIVATE glfw OpenGL::GL Threads::Threads)
+    rt_compile_options(walkthrough)
+
+    if(OpenMP_CXX_FOUND)
+        target_link_libraries(walkthrough PRIVATE OpenMP::OpenMP_CXX)
     endif()
 endif()

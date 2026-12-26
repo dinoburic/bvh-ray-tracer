@@ -24,6 +24,8 @@
 #include "scenes.h"
 #include "parallel_render.h"
 #include "make_dirs.h"
+#include "postprocess.h"
+#include "neon_coast/scene_neon_coast.h"
 
 #include <algorithm>
 #include <chrono>
@@ -40,6 +42,8 @@
 struct scene {
     hittable_list world;
     camera        cam;
+    shared_ptr<scene_lighting> lighting;   // neon coast only: sky, sun and neon lights
+    post_settings post;                    // neon coast only: tone mapping, bloom, ...
 };
 
 
@@ -365,12 +369,25 @@ scene final_scene(int image_width, int samples_per_pixel, int max_depth) {
 }
 
 
+// Neon coast (src/neon_coast): the scene made for the GPU part of the project.
+scene neon_coast(int image_width, int samples_per_pixel, int max_depth) {
+    nc::neon_coast_result r = nc::build_neon_coast(image_width, samples_per_pixel, max_depth);
+    scene sc;
+    sc.world    = r.world;
+    sc.cam      = r.cam;
+    sc.lighting = r.lighting;
+    sc.post     = r.post;
+    sc.cam.lighting = sc.lighting.get();
+    return sc;
+}
+
+
 //----------------------------------------------------------------------------------------------
 // Command line
 //----------------------------------------------------------------------------------------------
 
 struct settings {
-    int         scene   = 10;     // 1-8 small scenes, 9 = final scene (book quality), 10 = final scene
+    int         scene   = 10;     // 1-8 small scenes, 9/10 = final scene, 11/12 = neon coast
     int         width   = 0;      // 0 = the scene's own value
     int         spp     = 0;      // samples per pixel, 0 = the scene's own value
     int         depth   = 0;      // max ray depth, 0 = the scene's own value
@@ -387,7 +404,9 @@ static void print_usage() {
         "  --scene N      1 bouncing spheres, 2 checkered, 3 earth, 4 perlin, 5 quads,\n"
         "                 6 simple light, 7 cornell box, 8 cornell smoke,\n"
         "                 9 final scene 800x800 10000 spp depth 40,\n"
-        "                 10 final scene 400x400 1000 spp depth 20 (default)\n"
+        "                 10 final scene 400x400 1000 spp depth 20 (default),\n"
+        "                 11 neon coast 1280x720 256 spp depth 10,\n"
+        "                 12 neon coast 1920x1080 1024 spp depth 12\n"
         "  --width W      image width (default: the scene's)\n"
         "  --spp N        samples per pixel (default: the scene's)\n"
         "  --depth D      max ray depth (default: the scene's)\n"
@@ -421,7 +440,7 @@ static bool parse_args(int argc, char** argv, settings& s) {
         else if (arg == "--bvh")  { if (!parse_bvh_kind(val, s.bvh)) return false; }
         else return false;
     }
-    return s.scene >= 1 && s.scene <= 10 && s.width >= 0 && s.spp >= 0 && s.depth >= 0 &&
+    return s.scene >= 1 && s.scene <= 12 && s.width >= 0 && s.spp >= 0 && s.depth >= 0 &&
            s.threads >= 0;
 }
 
@@ -436,6 +455,8 @@ static scene build_scene(int n) {
         case 7:  return cornell_box();
         case 8:  return cornell_smoke();
         case 9:  return final_scene(800, 10000, 40);
+        case 11: return neon_coast(1280,  256, 10);
+        case 12: return neon_coast(1920, 1024, 12);
         default: return final_scene(400,  1000, 20);
     }
 }
@@ -484,6 +505,7 @@ int main(int argc, char** argv) {
                   << "' is not available in this build (built without OpenMP?).\n";
         return 3;
     }
+    if (sc.post.enabled) postprocess(image, width, height, sc.post);
     auto t2 = std::chrono::steady_clock::now();
 
     std::chrono::duration<double> build_s = t1 - t0, render_s = t2 - t1;

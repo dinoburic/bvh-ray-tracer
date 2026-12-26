@@ -6,6 +6,7 @@
 
 #include "hittable.h"
 #include "material.h"
+#include "path_tracer.h"
 
 #include <vector>
 
@@ -25,6 +26,11 @@ class camera {
 
     double defocus_angle = 0;  // Variation angle of rays through each pixel
     double focus_dist = 10;    // Distance from camera lookfrom point to plane of perfect focus
+
+    // Optional: sky, sun and sampled neon lights (path_tracer.h). If set, rays are traced with
+    // light sampling instead of the book's ray_color(); `background` is then not used. The
+    // scenes of the book leave it null, so they render exactly as before.
+    const scene_lighting* lighting = nullptr;
 
     // Sequential render of the whole image, written as PPM to standard output. Used by the
     // small scenes; raytracer's main() uses render_image() from parallel_render.h instead.
@@ -208,6 +214,10 @@ class camera {
     }
 
     color ray_color(const ray& r, int depth, const hittable& world) const {
+        // Scenes with a sky and sampled lights use the path tracer with light sampling.
+        if (lighting)
+            return trace_path(r, depth, world, *lighting);
+
         // If we've exceeded the ray bounce limit, no more light is gathered.
         if (depth <= 0)
             return color(0,0,0);

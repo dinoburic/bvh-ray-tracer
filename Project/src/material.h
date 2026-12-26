@@ -8,6 +8,45 @@
 // Base class for all surface materials in the ray tracer.
 // It defines the common interface for emitting light and scattering incoming rays.
 // Specific materials override these methods to implement their own interaction with light.
+// What the path tracer with light sampling (path_tracer.h) needs to know about one bounce.
+// `diffuse` = the new direction was chosen from a diffuse (Lambert) lobe with weight
+// `attenuation` = albedo; only then lights are also sampled directly at this point, using the
+// (possibly bump-mapped) `normal`.
+// Blurry reflections are "fuzzy mirrors". Either the new direction is the mirror direction
+// `lobe_axis` plus `spread` times a random vector, inside the unit ball (lobe_ball = true) or on
+// the unit sphere (metal of the book), or (lobe_facet = true, glossy) the surface normal
+// `lobe_axis` is tilted that way (a random micro-facet) and the ray is mirrored about it, which
+// stretches reflections into vertical streaks at grazing angles, like on a wet street. spread
+// = 0 for sharp mirrors and for diffuse lobes. lobe_ggx = true (with lobe_facet): the tilted
+// normals follow the GGX distribution with alpha = spread instead of the ball: a bright core
+// with long, soft tails, so a highlight fades out instead of ending at a hard edge.
+struct scatter_info {
+    color  attenuation;
+    ray    scattered;
+    bool   diffuse = false;
+    vec3   normal;
+    double spread = 0;
+    vec3   lobe_axis;
+    bool   lobe_ball = false;
+    bool   lobe_facet = false;
+    bool   lobe_ggx = false;
+    // Two-layer materials (glossy: clear coat over a diffuse base) choose ONE layer for the new
+    // direction, but light sampling should see both: then layered = true and these are the
+    // weights of the two layers at this point (the coat as a fuzzy mirror, see above).
+    bool   layered = false;
+    color  nee_diffuse;
+    color  nee_coat;
+};
+
+// Random point inside the unit ball (rejection sampling).
+inline vec3 random_in_unit_ball() {
+    while (true) {
+        vec3 p(random_double(-1, 1), random_double(-1, 1), random_double(-1, 1));
+        if (p.length_squared() < 1) return p;
+    }
+}
+
+
 class material {
   public:
     virtual ~material() = default;
@@ -16,11 +55,36 @@ class material {
         return color(0,0,0);
     }
 
+    // Light emitted towards the viewer of ray r_in (used by path_tracer.h). Materials whose
+    // look depends on the view direction (the fake rooms behind the windows of the neon coast)
+    // override it; the default is emitted().
+    virtual color emitted_ray(const ray& /*r_in*/, const hit_record& rec) const {
+        return emitted(rec.u, rec.v, rec.p);
+    }
+
     virtual bool scatter(
         const ray& /*r_in*/, const hit_record& /*rec*/, color& /*attenuation*/, ray& /*scattered*/
     ) const {
         return false;
     }
+
+    // Used only by the path tracer with light sampling (path_tracer.h, the neon coast scene).
+    // The default is the classic scatter() with no diffuse lobe, so every material of the book
+    // works unchanged; lambertian and glossy say which bounces are diffuse.
+    virtual bool sample(const ray& r_in, const hit_record& rec, scatter_info& si) const {
+        si.diffuse = false;
+        si.normal  = rec.normal;
+        return scatter(r_in, rec, si.attenuation, si.scattered);
+    }
+
+    // True for emitters whose light the path tracer samples directly (neon tubes, see
+    // path_tracer.h): their emission is then not added again when a diffuse bounce hits them.
+    virtual bool is_sampled_light() const { return false; }
+
+    // Base color of the surface at the hit. Not used for shading: the denoiser of the
+    // walkthrough (walk/walk_render.h) uses it as a guide, so it does not blur texture edges
+    // (lane markings, window frames). Materials without a clear base color return white.
+    virtual color albedo_hint(const hit_record& /*rec*/) const { return color(1, 1, 1); }
 };
 
 
@@ -45,6 +109,14 @@ class lambertian : public material {
         return true;
     }
 
+    bool sample(const ray& r_in, const hit_record& rec, scatter_info& si) const override {
+        si.diffuse = true;
+        si.normal  = rec.normal;
+        return scatter(r_in, rec, si.attenuation, si.scattered);
+    }
+
+    color albedo_hint(const hit_record& rec) const override { return tex->value(rec.u, rec.v, rec.p); }
+
   private:
     shared_ptr<texture> tex;
 };
@@ -65,6 +137,17 @@ class metal : public material {
         attenuation = albedo;
         return (dot(scattered.direction(), rec.normal) > 0);
     }
+
+    bool sample(const ray& r_in, const hit_record& rec, scatter_info& si) const override {
+        bool ok = scatter(r_in, rec, si.attenuation, si.scattered);
+        si.diffuse   = false;
+        si.normal    = rec.normal;
+        si.spread    = fuzz;
+        si.lobe_axis = unit_vector(reflect(r_in.direction(), rec.normal));
+        return ok;
+    }
+
+    color albedo_hint(const hit_record&) const override { return albedo; }
 
   private:
     color albedo;
@@ -148,6 +231,133 @@ class isotropic : public material {
 
   private:
     shared_ptr<texture> tex;
+};
+
+
+// Emitter whose light is sampled directly by the path tracer (neon tubes and lamps registered
+// in a tube_light_list, see lights.h).
+class neon_light : public diffuse_light {
+  public:
+    neon_light(const color& emit) : diffuse_light(emit) {}
+    bool is_sampled_light() const override { return true; }
+};
+
+
+// Perturbs the shading normal at a point (bump mapping), e.g. the waves of the sea.
+class normal_perturbation {
+  public:
+    virtual ~normal_perturbation() = default;
+    virtual vec3 perturb(const point3& p, const vec3& n) const = 0;
+};
+
+
+// GLOSSY: a diffuse base under a clear, shiny coat (car paint, wet asphalt, varnished wood,
+// polished stone, the sea). At every hit a coin flip with the Fresnel reflectance F of the coat
+// (Schlick's approximation, it grows towards grazing angles) chooses the lobe:
+//   - with probability F a mirror reflection, blurred by `roughness` (like metal's fuzz),
+//     colored by `coat_color`;
+//   - otherwise a diffuse bounce with the albedo of the base (Lambert).
+// Choosing the lobe with its own probability keeps the estimate unbiased with weight 1
+// (coat) or albedo (base). `coat` scales F (0 = matte, 1 = full clear coat).
+// The roughness can vary over the surface: roughness_tex (its red channel) times `roughness`.
+// ggx = true: the micro-facet normals of the coat follow the GGX distribution (alpha =
+// roughness) instead of "normal + roughness * random vector in the ball", see scatter_info.
+class glossy : public material {
+  public:
+    glossy(shared_ptr<texture> albedo, double roughness, double coat = 1.0, double ior = 1.5)
+      : coat_color(1,1,1), albedo(albedo), roughness(roughness), coat(coat), ior(ior) {}
+
+    glossy(const color& albedo_color, double roughness, double coat = 1.0, double ior = 1.5)
+      : glossy(make_shared<solid_color>(albedo_color), roughness, coat, ior) {}
+
+    shared_ptr<texture>             roughness_tex;   // optional, multiplies roughness
+    shared_ptr<texture>             coat_tex;        // optional, multiplies coat
+    shared_ptr<normal_perturbation> bump;            // optional
+    color                           coat_color;
+    bool                            ggx = false;
+
+    bool scatter(const ray& r_in, const hit_record& rec, color& attenuation, ray& scattered)
+    const override {
+        scatter_info si;
+        bool ok = sample(r_in, rec, si);
+        attenuation = si.attenuation;
+        scattered = si.scattered;
+        return ok;
+    }
+
+    bool sample(const ray& r_in, const hit_record& rec, scatter_info& si) const override {
+        const vec3 unit_dir = unit_vector(r_in.direction());
+        vec3 n = rec.normal;
+        if (bump) {
+            vec3 bn = bump->perturb(rec.p, n);
+            if (dot(bn, -unit_dir) > 0.02) n = bn;           // keep it facing the viewer
+        }
+
+        double cos_theta = std::fmin(dot(-unit_dir, n), 1.0);
+        if (cos_theta < 0) cos_theta = 0;
+        double k = coat;
+        if (coat_tex) k *= coat_tex->value(rec.u, rec.v, rec.p).x();
+        const double F = k * schlick(cos_theta, ior);
+
+        si.normal = n;
+        double rough = roughness;
+        if (roughness_tex) rough *= roughness_tex->value(rec.u, rec.v, rec.p).x();
+        const color base = albedo->value(rec.u, rec.v, rec.p);
+        const vec3 mirror = reflect(unit_dir, n);
+        si.layered     = true;
+        si.nee_diffuse = (1 - F) * base;
+        si.nee_coat    = F * coat_color;
+        si.spread      = rough;
+        si.lobe_axis   = n;
+        si.lobe_ball   = true;
+        si.lobe_facet  = true;
+        si.lobe_ggx    = ggx;
+        if (random_double() < F) {
+            vec3 h = ggx ? ggx_normal(n, rough)                       // micro-facet normal
+                         : unit_vector(n + rough * random_in_unit_ball());
+            if (dot(h, unit_dir) >= 0) h = n;
+            vec3 dir = reflect(unit_dir, h);
+            if (dot(dir, rec.normal) <= 0) dir = mirror;
+            if (dot(dir, rec.normal) <= 0) dir = reflect(unit_dir, rec.normal);
+            si.scattered   = ray(rec.p, dir);
+            si.attenuation = coat_color;
+            si.diffuse     = false;
+        } else {
+            vec3 dir = n + random_unit_vector();
+            if (dir.near_zero() || dot(dir, rec.normal) <= 0) dir = rec.normal;
+            si.scattered   = ray(rec.p, dir);
+            si.attenuation = base;
+            si.diffuse     = true;
+        }
+        return true;
+    }
+
+    color albedo_hint(const hit_record& rec) const override {
+        return albedo->value(rec.u, rec.v, rec.p);
+    }
+
+  private:
+    shared_ptr<texture> albedo;
+    double roughness, coat, ior;
+
+    // Random micro-facet normal around n from the GGX distribution, sampled proportionally to
+    // D(h) cos(theta_h): tan^2(theta_h) = alpha^2 u / (1 - u).
+    static vec3 ggx_normal(const vec3& n, double alpha) {
+        double u = random_double(), phi = 2 * pi * random_double();
+        double t2 = alpha * alpha * u / (1 - u + 1e-12);
+        double cos_t = 1 / std::sqrt(1 + t2);
+        double sin_t = std::sqrt(std::fmax(0.0, 1 - cos_t * cos_t));
+        vec3 helper = std::fabs(n.x()) > 0.9 ? vec3(0, 1, 0) : vec3(1, 0, 0);
+        vec3 e1 = unit_vector(cross(helper, n)), e2 = cross(n, e1);
+        return unit_vector(sin_t * std::cos(phi) * e1 + sin_t * std::sin(phi) * e2 + cos_t * n);
+    }
+
+    static double schlick(double cosine, double ior) {
+        double r0 = (1 - ior) / (1 + ior);
+        r0 = r0 * r0;
+        double m = 1 - cosine;
+        return r0 + (1 - r0) * m * m * m * m * m;
+    }
 };
 
 
