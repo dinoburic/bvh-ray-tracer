@@ -1,7 +1,7 @@
 ---
 title: "P16: BVH Ray Tracer"
 doc_type: Projektni izvještaj
-milestone: "GPU faza: scena Neon Coast i walkthrough"
+milestone: Checkpoint 6
 subject: Paralelni računarski sistemi
 mentor: dr. Tarik Hrnjić
 authors:
@@ -10,7 +10,7 @@ authors:
   - { name: Zijad Doglod, id: 2576/2026 }
   - { name: Ajdin Dželo, id: 2527/19540 }
 date: Sarajevo, decembar 2026.
-footer: "P16: BVH Ray Tracer  |  Neon Coast i walkthrough"
+footer: "P16: BVH Ray Tracer  |  Checkpoint 6"
 language: bs
 
 abstract: |
