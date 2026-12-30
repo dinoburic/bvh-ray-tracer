@@ -28,7 +28,7 @@ _Finalna scena (`--scene 10`) na kojoj su rađena sva mjerenja: pod od kutija, s
 
 ## Šta je urađeno
 
-Projekat je rađen u pet faza (checkpointa) i završen finalnim izvještajem. Svi izvještaji (PDF i izvorni Markdown/Word) su u folderu [`docs/`](docs/).
+Projekat je rađen u pet faza (checkpointa) i završen finalnim izvještajem, a zatim je počela priprema za GPU (Checkpoint 6). Svi izvještaji (PDF i izvorni Markdown/Word) su u folderu [`docs/`](docs/).
 
 | Faza | Šta je urađeno |
 | ---- | -------------- |
@@ -38,6 +38,7 @@ Projekat je rađen u pet faza (checkpointa) i završen finalnim izvještajem. Sv
 | **Checkpoint 4** | Reprojekcija akumulirane slike pomoću **motion vektora** i odluka po kvadrantima; zajednički temelj za paralelizaciju (generator slučajnih brojeva po niti, sjeme po redu, pa paralelna slika mora biti **bit po bit ista** kao sekvencijalna); prva **OpenMP** verzija; prvi (neuspješni) SIMD test kutije. |
 | **Checkpoint 5** | Ručna paralelizacija sa `std::thread` i poređenje s OpenMP-om (OpenMP je jednako brz, pa je zadržan samo on); popravka OpenMP verzije `interactive`-a (jedna paralelna petlja po prolazu); mjerenje 13 OpenMP rasporeda; analiza zašto efikasnost pada s brojem niti; **BVH4 sa AVX2 SIMD** testom 4 kutije odjednom; skripte za mjerenje. |
 | **Finalni izvještaj** | Pregled svih faza, najbolja paralelna verzija (OpenMP po redovima, mali komadi posla) i najbolja vektorizacija (BVH4 + AVX2), ukupno ubrzanje i zašto ubrzanje nije linearno (`docs/finalni izvjestaj/`). |
+| **Checkpoint 6** | Priprema za GPU: nova scena Neon Coast (scene 11 i 12, generisana kodom), novi **path tracer** s direktnim uzorkovanjem sunca i neona (RIS preko mreže svjetala), program **`walkthrough`** za kretanje kroz scenu u realnom vremenu na CPU-u (reprojekcija, denoiser, puna geometrija pri kretanju, prikaz od 60 Hz) i mjerenje OpenMP ubrzanja jednog frejma (`docs/checkpoint 6/`). |
 
 ## Najvažniji rezultati
 
