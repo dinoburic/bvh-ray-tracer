@@ -21,6 +21,7 @@
 
 
 class triangle : public hittable {
+    friend class ::gpu_exporter;   // copies the data into flat arrays for the GPU (gpu/gpu_export.h)
   public:
     // Flat triangle.
     triangle(const point3& a, const point3& b, const point3& c, shared_ptr<material> mat)

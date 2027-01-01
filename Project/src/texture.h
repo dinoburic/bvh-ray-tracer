@@ -27,6 +27,7 @@ class texture {
 // Represents a single uniform color across the entire surface.
 // It ignores the texture coordinates and 3D position and always returns the same color.
 class solid_color : public texture {
+    friend class ::gpu_exporter;   // copies the data into flat arrays for the GPU (gpu/gpu_export.h)
   public:
     solid_color(const color& albedo) : albedo(albedo) {}
 

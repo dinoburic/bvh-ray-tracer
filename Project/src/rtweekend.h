@@ -24,6 +24,10 @@
 using std::make_shared;
 using std::shared_ptr;
 
+// The GPU version copies the scene into flat arrays (src/gpu/gpu_export.h). The classes whose
+// private data it has to read declare gpu_exporter a friend; nothing else changes for the CPU.
+class gpu_exporter;
+
 
 // Constants
 

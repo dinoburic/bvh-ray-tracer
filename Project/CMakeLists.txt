@@ -109,6 +109,48 @@ else()
     message(WARNING "OpenMP not found: building without OpenMP")
 endif()
 
+#----------------------------------------------------------------------------------------------
+# GPU (Checkpoint 6): `raytracer --mode gpu` renders the neon coast on the graphics card with
+# OpenCL (src/gpu). The kernels (src/gpu/kernels/*.cl) are compiled by the OpenCL driver when
+# the program starts, so CMake only has to find the OpenCL library; their folder is passed as
+# RT_GPU_DIR (it can also be set as an environment variable when the program runs).
+# Without OpenCL the program is built as before, only without --mode gpu.
+#   cmake -B build -DENABLE_OPENCL=OFF   # build without the GPU version
+#----------------------------------------------------------------------------------------------
+option(ENABLE_OPENCL "Build the OpenCL GPU renderer (raytracer --mode gpu)" ON)
+if(ENABLE_OPENCL)
+    find_package(OpenCL)
+endif()
+if(ENABLE_OPENCL AND OpenCL_FOUND)
+    set(RT_GPU_KERNELS
+        src/gpu/kernels/common.cl
+        src/gpu/kernels/geometry.cl
+        src/gpu/kernels/textures.cl
+        src/gpu/kernels/materials.cl
+        src/gpu/kernels/sky_lights.cl
+        src/gpu/kernels/path_tracer.cl)
+    set_source_files_properties(${RT_GPU_KERNELS} PROPERTIES HEADER_FILE_ONLY ON)
+    target_sources(raytracer PRIVATE
+        src/gpu/opencl_render.cc
+        src/gpu/gpu_render.h
+        src/gpu/gpu_export.h
+        src/gpu/gpu_check.h
+        src/gpu/gpu_scene.h
+        src/gpu/gpu_types.h
+        ${RT_GPU_KERNELS})
+    target_link_libraries(raytracer PRIVATE OpenCL::OpenCL)
+    target_compile_definitions(raytracer PRIVATE
+        RT_HAVE_GPU=1
+        CL_TARGET_OPENCL_VERSION=120
+        RT_GPU_DIR="${CMAKE_CURRENT_SOURCE_DIR}/src/gpu")
+    if(APPLE)
+        target_compile_definitions(raytracer PRIVATE CL_SILENCE_DEPRECATION)   # OpenCL is deprecated on macOS, but works
+    endif()
+    message(STATUS "OpenCL found: raytracer --mode gpu enabled")
+else()
+    message(STATUS "OpenCL not used: raytracer is built without --mode gpu")
+endif()
+
 # Clang automatic vectorization diagnostics (clang-cl only: the /clang: prefix is clang-cl syntax,
 # GNU-style clang on Linux or Homebrew LLVM would reject it)
 if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")

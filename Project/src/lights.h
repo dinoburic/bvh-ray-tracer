@@ -51,6 +51,7 @@ struct tube_light {
 
 
 class tube_light_list {
+    friend class ::gpu_exporter;   // copies the data into flat arrays for the GPU (gpu/gpu_export.h)
   public:
     std::vector<tube_light> lights;
     double max_piece  = 0.6;      // longest piece a tube is cut into (m)

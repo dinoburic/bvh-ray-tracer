@@ -19,6 +19,7 @@
 
 
 class capsule : public hittable {
+    friend class ::gpu_exporter;   // copies the data into flat arrays for the GPU (gpu/gpu_export.h)
   public:
     capsule(const point3& a, const point3& b, double radius, shared_ptr<material> mat)
       : a(a), b(b), radius(radius), mat(mat)

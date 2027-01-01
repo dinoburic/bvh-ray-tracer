@@ -656,6 +656,7 @@ inline void diner_trailer(ctx& c, const point3& pos, double yaw, const color& si
 // Glowing advertising poster (an original retro "sunset" design: stripes, a sun, a palm-like
 // fan of rays), lit from inside.
 class poster_light : public material {
+    friend class ::gpu_exporter;   // copies the data into flat arrays for the GPU (gpu/gpu_export.h)
   public:
     poster_light(const color& top, const color& bottom, double intensity)
       : top(top), bottom(bottom), intensity(intensity) {}

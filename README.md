@@ -22,13 +22,14 @@ _Finalna scena (`--scene 10`) na kojoj su rađena sva mjerenja: pod od kutija, s
 - [Animacija (`animation`)](#animacija-animation)
 - [Neon Coast: scena za GPU fazu](#neon-coast-scena-za-gpu-fazu)
 - [Prolaz kroz scenu (`walkthrough`)](#prolaz-kroz-scenu-walkthrough)
+- [GPU verzija (OpenCL)](#gpu-verzija-opencl)
 - [Mjerenje performansi](#mjerenje-performansi)
 - [Struktura projekta](#struktura-projekta)
 - [Mogućnosti renderera](#mogućnosti-renderera)
 
 ## Šta je urađeno
 
-Projekat je rađen u pet faza (checkpointa) i završen finalnim izvještajem, a zatim je počela priprema za GPU (Checkpoint 6). Svi izvještaji (PDF i izvorni Markdown/Word) su u folderu [`docs/`](docs/).
+Projekat je rađen u pet faza (checkpointa) i završen finalnim izvještajem, a zatim je počela GPU faza (Checkpoint 6: nova scena, kretanje kroz scenu i prva GPU verzija). Svi izvještaji (PDF i izvorni Markdown/Word) su u folderu [`docs/`](docs/).
 
 | Faza | Šta je urađeno |
 | ---- | -------------- |
@@ -38,7 +39,7 @@ Projekat je rađen u pet faza (checkpointa) i završen finalnim izvještajem, a 
 | **Checkpoint 4** | Reprojekcija akumulirane slike pomoću **motion vektora** i odluka po kvadrantima; zajednički temelj za paralelizaciju (generator slučajnih brojeva po niti, sjeme po redu, pa paralelna slika mora biti **bit po bit ista** kao sekvencijalna); prva **OpenMP** verzija; prvi (neuspješni) SIMD test kutije. |
 | **Checkpoint 5** | Ručna paralelizacija sa `std::thread` i poređenje s OpenMP-om (OpenMP je jednako brz, pa je zadržan samo on); popravka OpenMP verzije `interactive`-a (jedna paralelna petlja po prolazu); mjerenje 13 OpenMP rasporeda; analiza zašto efikasnost pada s brojem niti; **BVH4 sa AVX2 SIMD** testom 4 kutije odjednom; skripte za mjerenje. |
 | **Finalni izvještaj** | Pregled svih faza, najbolja paralelna verzija (OpenMP po redovima, mali komadi posla) i najbolja vektorizacija (BVH4 + AVX2), ukupno ubrzanje i zašto ubrzanje nije linearno (`docs/finalni izvjestaj/`). |
-| **Checkpoint 6** | Priprema za GPU: nova scena Neon Coast (scene 11 i 12, generisana kodom), novi **path tracer** s direktnim uzorkovanjem sunca i neona (RIS preko mreže svjetala), program **`walkthrough`** za kretanje kroz scenu u realnom vremenu na CPU-u (reprojekcija, denoiser, puna geometrija pri kretanju, prikaz od 60 Hz) i mjerenje OpenMP ubrzanja jednog frejma (`docs/checkpoint 6/`). |
+| **Checkpoint 6** | Priprema za GPU: nova scena Neon Coast (scene 11 i 12, generisana kodom), novi **path tracer** s direktnim uzorkovanjem sunca i neona (RIS preko mreže svjetala), program **`walkthrough`** za kretanje kroz scenu u realnom vremenu na CPU-u (reprojekcija, denoiser, puna geometrija pri kretanju, prikaz od 60 Hz) i mjerenje OpenMP ubrzanja jednog frejma; **naivna GPU verzija** statične slike u OpenCL-u (`--mode gpu`) s provjerom geometrije i statističkom provjerom ispravnosti (`docs/checkpoint 6/`). |
 
 ## Najvažniji rezultati
 
@@ -152,11 +153,13 @@ Bez opcija se renderuje finalna scena 400×400, 1000 uzoraka, dubina 20, na jedn
 | ------ | -------- | --------------- |
 | `--scene N` | scena, vidi tabelu ispod | 10 |
 | `--width W` / `--spp N` / `--depth D` | širina (= visina), uzorci po pikselu, dubina zrake | vrijednosti scene |
-| `--mode M` | `sequential` ili `openmp` | `sequential` |
+| `--mode M` | `sequential`, `openmp` ili `gpu` (samo scene 11 i 12, vidi [GPU verzija](#gpu-verzija-opencl)) | `sequential` |
 | `--threads T` | broj OpenMP niti, 0 = sve logičke jezgre | 1 |
 | `--bvh B` | `binary`, `bvh4` ili `bvh4-simd`, vidi [SIMD](#simd-bvh4) | `binary` |
 | `--seed S` | sjeme slučajnih brojeva uzoraka (scena ostaje ista) | 0 |
 | `--out FILE` | PPM u datoteku; `-` = standardni izlaz, `none` = bez slike | `-` |
+| `--save-linear FILE` | i slika prije obrade, u `float`-ovima (PFM), za poređenje slika | |
+| `--gpu-group`, `--gpu-batch`, `--gpu-check` | opcije GPU načina, vidi [GPU verzija](#gpu-verzija-opencl) | |
 
 Na kraju se ispiše vrijeme renderovanja (bez izgradnje scene i BVH-a) i red `RESULT ...` za skripte. PPM se otvara npr. u GIMP-u, IrfanView-u, Preview-u (macOS) ili [ImageMagick](https://imagemagick.org/)-u.
 
@@ -296,7 +299,7 @@ Tasteri: `SPACE` pauza, `←`/`→` frejm nazad/naprijed, `↑`/`↓` brže/spor
 
 ## Neon Coast: scena za GPU fazu
 
-Za narednu fazu (paralelizacija na GPU) napravljena je nova, mnogo zahtjevnija scena (`--scene 11` i `--scene 12`): obalni bulevar u zlatnom satu, odmah nakon ljetne kiše. Sunce zalazi između palmi, pastelni Art Deco hoteli imaju neonske natpise, a mokri asfalt i lokve odražavaju sve oko sebe. Scena je originalna (svi oblici, nazivi i boje su naši) i cijela je generisana kodom, bez učitavanja modela. GPU verzija još nije urađena: za sada scena radi na CPU-u (sekvencijalno i sa OpenMP-om), s istim BVH-om (`--bvh binary` ili `bvh4`).
+Za narednu fazu (paralelizacija na GPU) napravljena je nova, mnogo zahtjevnija scena (`--scene 11` i `--scene 12`): obalni bulevar u zlatnom satu, odmah nakon ljetne kiše. Sunce zalazi između palmi, pastelni Art Deco hoteli imaju neonske natpise, a mokri asfalt i lokve odražavaju sve oko sebe. Scena je originalna (svi oblici, nazivi i boje su naši) i cijela je generisana kodom, bez učitavanja modela. Scena radi na CPU-u (sekvencijalno i sa OpenMP-om, `--bvh binary` ili `bvh4`) i na GPU-u (`--mode gpu`, vidi [GPU verzija (OpenCL)](#gpu-verzija-opencl)).
 
 ![Neon Coast (scena 12), 1920×1080, 1024 uzorka po pikselu](docs/slike/neon_coast.png)
 
@@ -422,6 +425,204 @@ Za kretanje je scena proširena dijelom koji statična kamera ne vidi: bulevar s
 
 Ubrzanje je 6,23× s punom geometrijom i 5,43× s pola rezolucije. Puna geometrija košta oko 20% vremena frejma (238,6 umjesto 199,3 ms), uglavnom zbog četiri puta više primarnih zraka u G-bufferu. Path tracing je 68% vremena frejma (86% kod pola rezolucije), pa je to dio koji će GPU faza preuzeti. U prozoru (960×540, adaptivan broj piksela po frejmu) filmska tura je s punom geometrijom imala 6,2 renderovana frejma u sekundi i prikaz 48,4 fps (warp jedne slike 8,2 ms), a sa svim na pola rezolucije 8,5 renderovanih frejmova i prikaz 52,5 fps. Sekvencijalni i paralelni frejmovi su bit po bit isti (svaki red ima svoje sjeme).
 
+## GPU verzija (OpenCL)
+
+U Checkpointu 6 statična slika Neon Coast scene (`--scene 11` i `12`) renderuje se i na grafičkoj kartici: `raytracer --mode gpu`. Verzija je namjerno **naivna**. GPU radi isti algoritam kao CPU (`src/path_tracer.h`), s istim BVH-om (binarni, `bvh.h`), bez ikakvih GPU optimizacija:
+
+- jedna GPU nit po pikselu;
+- jedna putanja (uzorak) po pikselu u jednom pokretanju kernela;
+- cijeli path tracer u jednom kernelu (*megakernel*);
+- sve u `float`: Apple GPU nema `double`, a na ostalim GPU-ovima je `double` višestruko sporiji.
+
+Rađena je u OpenCL-u, koji radi na Apple M5 i na Intel, AMD i NVIDIA grafici. Kolega na svojoj grani radi CUDA verziju s istim strukturama podataka (vidi [Napomene za CUDA verziju](#napomene-za-cuda-verziju)).
+
+```
+# macOS / Linux (OpenCL se pronađe sam; CMake ispiše "OpenCL found: raytracer --mode gpu enabled")
+./build/Release/raytracer --scene 11 --mode gpu --out output/neon_coast_gpu.ppm
+
+# Windows
+build\Release\raytracer.exe --scene 11 --mode gpu --out output\neon_coast_gpu.ppm
+```
+
+| Opcija | Značenje | Podrazumijevano |
+| ------ | -------- | --------------- |
+| `--mode gpu` | renderovanje na GPU-u (samo scene 11 i 12; BVH je uvijek `binary`) | |
+| `--gpu-group WxH` | veličina work-grupe (niti koje rade zajedno na jednoj jezgri GPU-a) | `8x8` |
+| `--gpu-batch N` | broj uzoraka po pikselu u jednom pokretanju kernela | 1 |
+| `--gpu-check FILE` | umjesto renderovanja: poređenje prvog pogotka svakog piksela s CPU-om i slika razlika (`none` = bez slike) | |
+| `--save-linear FILE` | (svi načini) i slika prije obrade, u `float`-ovima (PFM), za `tools/compare_images.py` | |
+
+OpenCL na macOS-u dolazi sa sistemom. Na Windowsu CMake nalazi OpenCL ako je instaliran SDK (npr. CUDA Toolkit ili OpenCL SDK proizvođača grafike), a na Ubuntuu paketi `ocl-icd-opencl-dev` i `opencl-headers`. Za pokretanje treba i drajver grafike. Bez OpenCL-a (`cmake -B build -DENABLE_OPENCL=OFF`, ili ako CMake ne nađe OpenCL) program se gradi kao prije, samo bez `--mode gpu`.
+
+OpenCL drajver prevodi izvorni kod kernela (`src/gpu/kernels/*.cl`) pri pokretanju programa. Prvo prevođenje traje dio sekunde, a poslije drajver uzima prevedeni kod iz svog keša. Folder s kernelima CMake upisuje u program, a može se zadati i varijablom okruženja `RT_GPU_DIR`. Varijabla `RT_GPU_BUILD_OPTIONS` dodaje opcije prevodiocu kernela, npr. `-cl-opt-disable` (bez optimizacija, vidi [Ponovljivost GPU slike](#ponovljivost-gpu-slike)).
+
+### Kako radi
+
+```
+CPU (kao i do sada)                    CPU -> GPU                          GPU
+-------------------                    ----------                          ---
+scena Neon Coast + BVH  --gpu_exporter-->  ravni nizovi (gpu_scene.h)  --kopija-->  isti nizovi u memoriji GPU-a
+(C++ objekti, pokazivači,              čvorovi BVH-a, primitivi,                     |
+ virtualne funkcije)                   materijali, teksture, svjetla,                v
+                                       parametri (kamera, nebo)       kernel render_samples, spp puta:
+                                                                      nit (i, j) prati 1 putanju kroz piksel (i, j)
+                                                                      i dodaje je u akumulacioni bafer
+slika = bafer / spp  <--kopija nazad-- akumulacioni bafer (float4 po pikselu)  <------+
+obrada (bloom, ACES) na CPU-u, PPM
+```
+
+1. **Scena se pravi na CPU-u**, isto kao za CPU renderovanje (1,5 s).
+2. **`gpu_exporter` (`src/gpu/gpu_export.h`)** je prepisuje u ravne nizove. GPU ne može raditi s pokazivačima ni s virtualnim funkcijama, pa:
+   - pokazivač postaje indeks u niz;
+   - virtualna funkcija postaje polje `type` i `switch` u kernelu;
+   - parametri različitih materijala dijele isti `union`.
+   Strukture su u `src/gpu/gpu_types.h`, koji prevode i C++ kompajler i OpenCL kompajler, pa obje strane vide isti raspored bajtova. Pri pokretanju kernel `struct_sizes` provjeri 17 veličina i pomaka struktura, a host prije slanja provjeri da svaki indeks u nizovima pokazuje unutar svog niza (`check_indices`), jer GPU granice nizova ne provjerava.
+3. **Kernel `render_samples`** (`src/gpu/kernels/path_tracer.cl`) se pokreće `spp` puta. Svaka nit uzme svoj piksel, napravi zraku kamere i prati putanju funkcijom `trace_path`, koja je linija po linija ista kao na CPU-u.
+   - Rekurzivni obilazak BVH-a je zamijenjen petljom sa stekom od 64 elementa, jer GPU funkcija ne može pozvati samu sebe.
+   - Svaka nit ima svoj mali generator slučajnih brojeva (PCG, 4 bajta stanja). Njegovo sjeme je izvedeno iz para (piksel, broj uzorka), pa rezultat ne zavisi od toga koja nit i kojim redom računa piksel. Slika bi zato trebala biti ista pri svakom pokretanju, ali na Apple M5 nije sasvim (vidi [Ponovljivost GPU slike](#ponovljivost-gpu-slike)).
+4. **Slika se kopira nazad** i dijeli s brojem uzoraka. Obrada (bloom, ACES) je ista funkcija kao za CPU sliku.
+
+| Datoteka | Sadržaj |
+| -------- | ------- |
+| `gpu/gpu_types.h` | ravne strukture (primitiv, čvor BVH-a, materijal, tekstura, svjetlo, nebo, parametri) |
+| `gpu/gpu_scene.h` | `gpu_scene`: svi nizovi scene; GPU backend vidi samo ovo |
+| `gpu/gpu_export.h` | `gpu_exporter`: CPU scena → `gpu_scene` |
+| `gpu/gpu_render.h` | sučelje: `gpu_render`, `gpu_primary_hits` (zamjena bez OpenCL-a) |
+| `gpu/opencl_render.cc` | OpenCL dio: izbor GPU-a, prevođenje kernela, baferi, pokretanja, mjerenje vremena |
+| `gpu/gpu_check.h` | provjera geometrije CPU vs GPU (`--gpu-check`) |
+| `gpu/kernels/common.cl` | podaci scene, generator slučajnih brojeva, zraka, zapis pogotka |
+| `gpu/kernels/geometry.cl` | presjeci (trougao, sfera, četverougao, kapsula), test kutije, obilazak BVH-a |
+| `gpu/kernels/textures.cl` | proceduralni šum, teksture, neravnine (asfalt, more) |
+| `gpu/kernels/materials.cl` | materijali: `sample` i `emitted` za svaku vrstu |
+| `gpu/kernels/sky_lights.cl` | nebo i sunce, izbor neonske cijevi (mreža svjetala) |
+| `gpu/kernels/path_tracer.cl` | uzorkovanje svjetla, `trace_path`, kerneli |
+
+**Svaka GPU funkcija ima CPU par istog imena**, pa se kod čita usporedo:
+
+| CPU | GPU |
+| --- | --- |
+| `camera::get_ray` | `camera_ray` |
+| `render_row` / `render_image` (red po red, niti) | kernel `render_samples` (piksel po piksel, GPU niti) + petlja u `gpu_render` |
+| `trace_path`, `sample_sun`, `sample_sun_lobe`, `sample_tubes`, `sun_inscatter`, `lobe_eval` | iste funkcije (`lobe_value` umjesto `lobe_eval::operator()`) |
+| `hittable_list::hit` | `world_hit` |
+| `bvh_node::hit` (rekurzija) | `hit_bvh` (petlja sa stekom) |
+| `aabb::hit_scalar` | `hit_box` |
+| `triangle::hit`, `sphere::hit`, `quad::hit`, `capsule::hit` | `hit_triangle`, `hit_sphere`, `hit_quad`, `hit_capsule` (`switch` u `hit_primitive`) |
+| `material::sample`, `material::emitted_ray` (virtualne) | `material_sample`, `material_emitted` (`switch`) + `glossy_sample`, `leaf_sample`, ... |
+| `texture::value` (virtualna) | `texture_value` (`switch`) |
+| `pnoise::hash2`, `noise2`, `fbm2`, ... | `pn_hash2`, `pn_noise2`, `pn_fbm2`, ... |
+| `sunset_sky::radiance`, `haze_color`, `sample_sun` | `sky_radiance`, `sky_haze_color`, `sky_sample_sun` |
+| `tube_light_list::pick_at`, `pick` | `pick_light_at`, `pick_light_global` |
+| `random_double` (`mt19937` po niti) | `random_float` (PCG po niti i uzorku) |
+
+**Razlike koje je GPU nametnuo** (sve su opisane u komentarima koda):
+
+- `float` umjesto `double`. Konstante sunca (npr. 1 − cos 0,012) računa host u `double`-u. Kutije BVH-a se zaokružuju prema van, da `float` kutija uvijek sadrži `double` kutiju.
+- Sfere i kapsule rješavaju jednačinu presjeka od tačke zrake najbliže objektu: centru sfere, odnosno osi cilindra. U `float`-u bi računanje od početka zrake izgubilo sve cifre tanke neonske cijevi udaljene 100 m. Normala se računa iz istih malih vektora.
+- Nema rekurzije (stek za BVH) i nema dinamičke memorije.
+
+### Provjera ispravnosti
+
+Slike CPU-a i GPU-a ne mogu se porediti piksel po piksel. Svaki piksel je prosjek slučajnih putanja, a GPU koristi druge slučajne brojeve (i `float`), pa je šum u svakom pikselu drugačiji, iako obje slike procjenjuju istu tačnu sliku. Zato se provjerava na dva načina (`python3 tools/gpu_verify.py`, oko 25 minuta, od toga 16 za CPU referencu):
+
+1. **Geometrija** (`--gpu-check`): zraka kroz centar piksela ne koristi slučajne brojeve, pa CPU i GPU moraju pogoditi isti objekat, na istoj udaljenosti, s istom normalom. Scena 11 u punoj veličini: isto u **99,999%** piksela (921.591 od 921.600). Preostalih 9 su ivice i površine koje se skoro dodiruju.
+2. **Statistika:** CPU i GPU slike sa N = 16, 64, 256 i 1024 uzorka (320×180) porede se s CPU referencom od 4096 uzoraka:
+   - srednja svjetlina mora biti ista kao kod reference, do šuma: z = razlika / standardna greška, |z| < 3;
+   - greška (RMSE svjetline L/(1+L), bez 1% najgorih piksela, tj. *fireflies*) mora padati kao 1/√N, jednako za GPU i CPU. Greška u nekoj GPU formuli bi dala sliku koja konvergira ka drugoj slici, pa bi greška prestala padati.
+
+| N | razlika srednje svjetline, CPU (z) | GPU (z) | greška CPU | greška GPU | pad CPU | pad GPU | očekivani pad |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 16 | +0,36% (0,17) | −3,45% (−1,90) | 0,03498 | 0,03461 | | | |
+| 64 | +1,26% (1,22) | −0,34% (−0,33) | 0,01835 | 0,01809 | 1,91 | 1,91 | 1,99 |
+| 256 | −0,42% (−0,92) | +0,66% (1,27) | 0,00948 | 0,00955 | 1,94 | 1,89 | 1,96 |
+| 1024 | +0,48% (1,86) | +0,24% (0,79) | 0,00519 | 0,00518 | 1,83 | 1,84 | 1,84 |
+
+![Isti isječak scene 11, 1280×720, 256 uzoraka po pikselu: lijevo CPU (10 OpenMP niti), desno GPU (OpenCL)](docs/slike/gpu_vs_cpu.png)
+
+Sve razlike srednje svjetline su u granicama šuma, a GPU greška je pri svakom N unutar 1,4% CPU greške. Obje greške padaju kao 1/√N. Očekivani pad je nešto manji od 2, jer i referenca ima šum. Rezultati su u `Project/benchmarks/results/Apple-M5_gpu-verify_<datum>.csv`, a objašnjenje računa je na početku `tools/compare_images.py`.
+
+CPU dio nije promijenjen: slike scena 1, 7, 10, 11 i 12 su bit po bit iste kao na grani `main`.
+
+#### Ponovljivost GPU slike
+
+CPU slika je bit po bit ista pri svakom pokretanju. GPU slika na Apple M5 nije: dvije slike s istim postavkama razlikuju se u malom broju piksela. Šta smo utvrdili:
+
+- Kernel ne zavisi od rasporeda niti: svaki piksel ima svoje slučajne brojeve i piše samo u svoj element bafera. Izvezeni nizovi i prevedeni program su isti u svakom pokretanju, a razlika se javlja i kad isti kernel u istom procesu renderuje sliku više puta.
+- Ispis iz kernela (`printf`) za nekoliko piksela pokazao je mjesto razilaženja: čitanje `light_pglob[k]`, gdje je `k` upravo pročitan iz tabele ćelije mreže svjetala (`k = idx[j]` u `pick_light_at`), ponekad vrati vrijednost drugog elementa, najčešće elementa 0, iako je `k` ispravan i poslije se ispravno koristi.
+- `k = clamp(idx[j], 0, n − 1)` ne mijenja nijedan ispravan indeks (host ih je sve provjerio, `check_indices`), a te greške nestaju.
+- Ostaju rijetke razlike koje uvijek pokriju tačno jedan blok od 8×4 piksela, tj. jednu grupu od 32 niti koje GPU izvršava zajedno. Njihov uzrok nismo našli.
+- Bez optimizacija prevodioca (`RT_GPU_BUILD_OPTIONS=-cl-opt-disable`) slika je uvijek ista, ali je renderovanje 3,2× sporije. Uzrok je, dakle, u kodu koji Appleov OpenCL prevodilac generiše za ovaj GPU (Apple je OpenCL proglasio zastarjelim 2018. godine). CUDA verzija će pokazati da li isti kernel na NVIDIA GPU-u uvijek daje istu sliku.
+
+Scena 11, 320×180, 16 uzoraka, svako pokretanje je poseban proces:
+
+| Verzija kernela | pokretanja | ista kao prvo | razlika od prvog |
+| --- | ---: | ---: | --- |
+| bez `clamp` | 8 | 0 od 7 | 61–113 piksela |
+| s `clamp` (trenutni kod) | 12 | 7 od 11 | 32 piksela (jedan blok 8×4) |
+| s `clamp`, bez optimizacija | 6 | 5 od 5 | – |
+
+Pri 1280×720 i 32 uzorka dvije slike bez `clamp`-a razlikuju se u 2032 piksela (0,22%), a s njim u 256 (0,028%). Razlike su rijetke, pa ne utiču na statističku provjeru. Ponovljivost se provjerava ovako:
+
+```
+./build/Release/raytracer --scene 11 --width 320 --spp 16 --mode gpu --out none --save-linear a.pfm
+./build/Release/raytracer --scene 11 --width 320 --spp 16 --mode gpu --out none --save-linear b.pfm
+python3 tools/compare_images.py --exact a.pfm b.pfm
+```
+
+### Mjerenja
+
+MacBook Air s Apple M5 (10 CPU jezgri; GPU s 8 jezgri, s memorijom zajedničkom s CPU-om), scena 11, binarni BVH i za CPU i za GPU, `tools/benchmark_gpu.py`. Vrijeme ne uključuje izgradnju scene (1,5 s). Kod GPU-a uključuje izvoz scene, pripremu GPU-a, kopiranja i obradu slike.
+
+| Način | 640×360, 16 uzoraka, hladan čip | ubrzanje | 640×360, 64 uzorka, zagrijan čip | ubrzanje |
+| ----- | ---: | ---: | ---: | ---: |
+| sekvencijalno | 58,77 s | 1,00× | 250,36 s | 1,00× |
+| OpenMP, 10 niti | 10,41 s | 5,65× | 65,48 s | 3,82× |
+| GPU | 4,44 s | **13,2×** | 19,32 s | 13,0× |
+
+- **Hladan čip:** pauza od 90 s prije svakog mjerenja, punjač priključen, medijan 3 mjerenja. GPU je 2,34× brži od 10 CPU niti. MacBook Air nema ventilator, pa se čip pri dugom radu svih jezgri zagrije i uspori. U nizu mjerenja bez pauza (desno) OpenMP je po uzorku bio 57% sporiji nego s hladnim čipom, GPU 12%, a jedna nit 7%.
+- **Puna veličina** (1280×720, 256 uzoraka), tri serije: GPU 263–315 s, a 10 CPU niti 1077–2279 s, pa je GPU 3,7–8,7× brži. Dugo CPU renderovanje (18–38 minuta) teče na zagrijanom čipu: po uzorku je bilo 62–242% sporije nego s hladnim čipom, a GPU najviše 11%. Ranije je CPU s BVH4 u boljim uslovima trebao 583,4 s, što je i dalje 2,2× sporije od GPU-a.
+- **Kopiranje** na GPU traje 1 ms, a nazad 4 ms, jer CPU i GPU dijele memoriju. Skoro sve vrijeme je u kernelima.
+- **Veličina work-grupe** (`--gpu-group`, 8 uzoraka): grupe od 4×4 do 16×16 razlikuju se najviše 3% (najbrža je 16×8), a red 256×1 je 25% sporiji. Susjedni pikseli u kvadratu prate sličnije putanje, pa niti grupe rade sličniji posao.
+- **Uzorci po pokretanju kernela** (`--gpu-batch` od 1 do 16) ne mijenjaju vrijeme više od ±3%. Pokretanje kernela je jeftino u odnosu na njegov posao.
+
+Rezultati su u `Project/benchmarks/results/Apple-M5_gpu_<datum>.csv`.
+
+### Ukratko
+
+- **Šta radi:** istu sliku kao `--mode openmp`, ali je računa grafička kartica. Jedna GPU nit računa jedan piksel, a kernel se pokrene jednom za svaki uzorak po pikselu.
+- **Kako scena dođe na GPU:** GPU ne razumije C++ objekte, pokazivače ni virtualne funkcije. `gpu_exporter` zato prepiše scenu u ravne nizove: indeks umjesto pokazivača, polje `type` i `switch` umjesto virtualne funkcije. Ti nizovi se jednom kopiraju na GPU.
+- **Šta radi jedna nit:** isto što CPU radi za jedan piksel. Napravi zraku kamere, prati je kroz scenu (BVH obilazi petljom sa stekom umjesto rekurzijom), na svakom pogotku uzorkuje sunce i neon i izabere sljedeći smjer. Rezultat doda u bafer svog piksela.
+- **Zašto je slika ista:** isti algoritam, isti BVH i iste formule (svaka GPU funkcija ima CPU par istog imena). Razlikuju se samo slučajni brojevi i preciznost (`float`), pa se geometrija poredi tačno, a osvjetljenje statistički. Bit po bit ista pri svakom pokretanju GPU slika na Apple M5 nije, zbog greške koju pripisujemo Appleovom prevodiocu (vidi [Ponovljivost GPU slike](#ponovljivost-gpu-slike)).
+- **Koliko je brže:** s hladnim čipom 13,2× od jedne niti i 2,34× od 10 CPU niti (scena 11, 640×360). Kopiranja i pokretanja kernela su zanemarljivi, pa vrijeme troše sami kerneli.
+- **Zašto nije brže:** niti koje GPU izvršava zajedno (po 32) prate različite putanje, pa dio njih čeka. Obilazak BVH-a čita memoriju razbacano, a veliki kernel troši mnogo registara. Brže verzije dijele path tracer na faze (*wavefront*) i grupišu zrake po materijalu, a naivna verzija to namjerno nema.
+- **Šta slijedi:** walkthrough na GPU-u (G-buffer, reprojekcija, denoiser rade piksel po piksel), zatim optimizacije i poređenje s CUDA verzijom.
+
+### Napomene za CUDA verziju
+
+CUDA verzija koristi iste strukture i isti izvoz scene:
+
+- zadržava `gpu_types.h`, `gpu_scene.h`, `gpu_export.h`, `gpu_check.h` i `main.cc`;
+- implementira tri funkcije iz `gpu_render.h` (`gpu_backend_name`, `gpu_render`, `gpu_primary_hits`) u svom `.cu` fajlu, umjesto `opencl_render.cc`;
+- u CMake-u uključuje jezik CUDA i definiše `RT_HAVE_GPU`.
+
+GPU backend namjerno ne uključuje nijednu klasu CPU renderera. CPU kod je *header-only* i smije se prevesti samo u jednom fajlu (`main.cc`), a `.cu` fajl tako nvcc može prevesti bez njega. `gpu_types.h` se već prevodi i pod nvcc-om (`__CUDACC__`), jer CUDA ima svoj `float4` s istim rasporedom. Kerneli se prenose skoro mehanički:
+
+| OpenCL | CUDA |
+| ------ | ---- |
+| `__kernel void render_samples(...)` | `__global__ void render_samples(...)` |
+| `get_global_id(0)`, `get_global_id(1)` | `blockIdx.x * blockDim.x + threadIdx.x`, isto za `y` |
+| work-grupa 8×8, NDRange W×H | blok `dim3(8, 8)`, mreža `dim3((W+7)/8, (H+7)/8)` |
+| `__global const T*` | obični pokazivač na memoriju uređaja |
+| `__constant gpu_params* P` | `__constant__ gpu_params P` (`cudaMemcpyToSymbol`) ili argument po vrijednosti |
+| `float3` s operatorima, `dot`, `cross`, `normalize`, `length`, `.xyz` | `float3` bez operatora: pomoćne funkcije (npr. `helper_math.h`), `make_float3(v.x, v.y, v.z)` |
+| `(float3)(a, b, c)` | `make_float3(a, b, c)` |
+| `clCreateBuffer(..., CL_MEM_COPY_HOST_PTR, ...)` | `cudaMalloc` + `cudaMemcpy` |
+| `clEnqueueNDRangeKernel` + `clWaitForEvents` | `render_samples<<<grid, block>>>(...)` + `cudaDeviceSynchronize` |
+| `clEnqueueReadBuffer` | `cudaMemcpy(..., cudaMemcpyDeviceToHost)` |
+| `clBuildProgram` pri pokretanju | nvcc pri buildu |
+
+Ispravnost CUDA verzije se provjerava isto kao OpenCL verzije: `raytracer --scene 11 --mode gpu --gpu-check none` i `python3 tools/gpu_verify.py`. Vrijedi provjeriti i ponovljivost (`compare_images.py --exact`, vidi [Ponovljivost GPU slike](#ponovljivost-gpu-slike)): ako CUDA slika bude uvijek ista, to potvrđuje da je razlika kod OpenCL verzije greška Appleove platforme, a ne našeg kernela.
+
 ## Mjerenje performansi
 
 Skripte su u `Project/tools/`, koriste samo standardnu Python biblioteku (3.8+) i pokreću se iz foldera `Project/` nakon Release builda (`python` umjesto `python3` na Windowsu). Laptop treba biti na punjaču, u režimu visokih performansi, s ugašenim ostalim programima. Rezultati idu u `Project/benchmarks/results/<procesor>_<varijanta>_<datum>.csv`.
@@ -433,6 +634,9 @@ Skripte su u `Project/tools/`, koriste samo standardnu Python biblioteku (3.8+) 
 | `benchmark_raytracer_schedules.py` | `raytracer`: 13 OpenMP rasporeda (`static`, te `static`/`dynamic`/`guided` s komadima 1, 4, 8, 16), mjereno u krugovima |
 | `benchmark_interactive_schedules.py` | isto za `interactive` |
 | `merge_results.py` | spaja CSV-ove svih računara u `benchmarks/summary.md` |
+| `benchmark_gpu.py` | `raytracer --mode gpu`: CPU (sekvencijalno, OpenMP) prema GPU-u na sceni 11, veličine work-grupe, uzorci po pokretanju kernela, puna veličina; vremena GPU faza |
+| `gpu_verify.py` | ispravnost GPU slike: provjera geometrije i statističko poređenje s CPU referencom (vidi [GPU verzija](#gpu-verzija-opencl)) |
+| `compare_images.py` | poređenje PFM slika (`--save-linear`) s referencom: srednja svjetlina, z, greška; `--exact`: koliko piksela nije bit po bit isto |
 
 ```
 python3 tools/benchmark_raytracer.py --quick                 # provjera da sve radi (~1 min)
@@ -442,6 +646,8 @@ python3 tools/benchmark_raytracer.py --threads 1,4,8,10      # zadani brojevi ni
 python3 tools/benchmark_interactive.py
 python3 tools/benchmark_raytracer_schedules.py               # svi rasporedi, sve logičke jezgre
 python3 tools/merge_results.py
+python3 tools/benchmark_gpu.py                               # GPU prema CPU-u na sceni 11 (~30 min)
+python3 tools/gpu_verify.py                                  # provjera ispravnosti GPU slike (~25 min)
 ```
 
 Skripte same postavljaju `OMP_SCHEDULE` (`--schedule`, podrazumijevano `dynamic,1`) i upisuju ga u CSV.
@@ -478,6 +684,7 @@ Project/
 │   ├── lights.h, sky.h   <- neonske cijevi kao svjetla (RIS, mreža svjetala); nebo u zalasku
 │   ├── triangle.h, capsule.h, mesh.h <- trouglovi, kapsule, generisanje mreža trouglova
 │   ├── postprocess.h     <- bloom, tone mapping, kolor-grading
+│   ├── gpu/              <- GPU verzija: ravne strukture, izvoz scene, OpenCL dio, kerneli (gpu/kernels/*.cl)
 │   ├── gl_display.h      <- GLFW prozor
 │   └── ...               <- materijali, teksture, geometrija (prema knjizi)
 ├── images/           <- earthmap.jpg (tekstura)

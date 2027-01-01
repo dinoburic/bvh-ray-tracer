@@ -49,6 +49,7 @@ inline double puddle(const point3& p) {
 }
 
 class asphalt_color : public texture {
+    friend class ::gpu_exporter;   // copies the data into flat arrays for the GPU (gpu/gpu_export.h)
   public:
     asphalt_color(const street_layout& s) : s(s) {}
     color value(double, double, const point3& p) const override {
@@ -158,6 +159,7 @@ class terrazzo_color : public texture {
 
 // --- sand ----------------------------------------------------------------------------------
 class sand_color : public texture {
+    friend class ::gpu_exporter;   // copies the data into flat arrays for the GPU (gpu/gpu_export.h)
   public:
     sand_color(double shore_x) : shore(shore_x) {}
     color value(double, double, const point3& p) const override {
@@ -173,6 +175,7 @@ class sand_color : public texture {
 };
 
 class sand_coat : public texture {
+    friend class ::gpu_exporter;   // copies the data into flat arrays for the GPU (gpu/gpu_export.h)
   public:
     sand_coat(double shore_x) : shore(shore_x) {}
     color value(double, double, const point3& p) const override {
@@ -187,6 +190,7 @@ class sand_coat : public texture {
 
 // --- sea -----------------------------------------------------------------------------------
 class sea_color : public texture {
+    friend class ::gpu_exporter;   // copies the data into flat arrays for the GPU (gpu/gpu_export.h)
   public:
     sea_color(double shore_x) : shore(shore_x) {}
     color value(double, double, const point3& p) const override {
@@ -237,6 +241,7 @@ class sea_waves : public normal_perturbation {
 
 // --- buildings -----------------------------------------------------------------------------
 class stucco : public texture {
+    friend class ::gpu_exporter;   // copies the data into flat arrays for the GPU (gpu/gpu_export.h)
   public:
     stucco(const color& c) : base(c) {}
     color value(double, double, const point3& p) const override {
@@ -249,6 +254,7 @@ class stucco : public texture {
 };
 
 class stripes : public texture {
+    friend class ::gpu_exporter;   // copies the data into flat arrays for the GPU (gpu/gpu_export.h)
   public:
     stripes(const color& a, const color& b, double count) : a(a), b(b), count(count) {}
     color value(double u, double, const point3&) const override {
@@ -260,6 +266,7 @@ class stripes : public texture {
 };
 
 class trunk_texture : public texture {
+    friend class ::gpu_exporter;   // copies the data into flat arrays for the GPU (gpu/gpu_export.h)
   public:
     trunk_texture(double rings, const color& base) : rings(rings), base(base) {}
     color value(double u, double v, const point3&) const override {
@@ -278,6 +285,7 @@ class trunk_texture : public texture {
 
 // Thin leaf: diffuse reflection on the lit side, part of the light passes to the other side.
 class leaf : public material {
+    friend class ::gpu_exporter;   // copies the data into flat arrays for the GPU (gpu/gpu_export.h)
   public:
     leaf(const color& front, const color& through, double transmit)
       : front(front), through(through), transmit(transmit) {}
@@ -314,6 +322,7 @@ class leaf : public material {
 
 // Shiny glass with a lit room behind it (shop windows, lit hotel windows).
 class glossy_emissive : public glossy {
+    friend class ::gpu_exporter;   // copies the data into flat arrays for the GPU (gpu/gpu_export.h)
   public:
     glossy_emissive(const color& albedo, double roughness, const color& emit)
       : glossy(albedo, roughness, 1.0, 1.5), emit(emit) {}
@@ -326,6 +335,7 @@ class glossy_emissive : public glossy {
 // A pane of glass (balcony railing, bus stop): reflects with Fresnel, otherwise the ray goes on
 // in the same direction, slightly tinted.
 class thin_glass : public material {
+    friend class ::gpu_exporter;   // copies the data into flat arrays for the GPU (gpu/gpu_export.h)
   public:
     thin_glass(const color& tint, double ior = 1.5) : tint(tint), ior(ior) {}
     bool scatter(const ray& r_in, const hit_record& rec, color& att, ray& sc) const override {
@@ -354,6 +364,7 @@ class thin_glass : public material {
 // each tilted by a tiny random angle, like real glass panes (the reflection breaks up a bit at
 // the panel edges). The frames are dark metal; a few panels are lit offices.
 class curtain_wall : public material {
+    friend class ::gpu_exporter;   // copies the data into flat arrays for the GPU (gpu/gpu_export.h)
   public:
     curtain_wall(const color& tint, double panels_u, double panels_v, double lit_fraction = 0.025)
       : tint(tint), nu(panels_u), nv(panels_v), lit(lit_fraction) {}
@@ -416,6 +427,7 @@ class curtain_wall : public material {
 
 // Far skyline towers: dark facade (diffuse) with a grid of windows, some lit.
 class skyline_facade : public material {
+    friend class ::gpu_exporter;   // copies the data into flat arrays for the GPU (gpu/gpu_export.h)
   public:
     skyline_facade(const color& wall, double cols, double rows, double lit_fraction, int seed)
       : wall(wall), cols(cols), rows(rows), lit(lit_fraction), seed(seed) {}
@@ -458,6 +470,7 @@ class skyline_facade : public material {
 // kind 0 = shop (shelves with goods, a counter), 1 = hotel room (a picture, a bed, sometimes
 // curtains). Every window gets its own colors and light from its seed.
 class interior_window : public material {
+    friend class ::gpu_exporter;   // copies the data into flat arrays for the GPU (gpu/gpu_export.h)
   public:
     interior_window(const point3& Q, const vec3& U, const vec3& V, int kind, int seed,
                     double lit_probability)

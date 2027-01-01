@@ -26,6 +26,9 @@
 #include "make_dirs.h"
 #include "postprocess.h"
 #include "neon_coast/scene_neon_coast.h"
+#include "gpu/gpu_export.h"
+#include "gpu/gpu_render.h"
+#include "gpu/gpu_check.h"
 
 #include <algorithm>
 #include <chrono>
@@ -396,6 +399,13 @@ struct settings {
     int         threads = 1;
     unsigned    seed    = 0;
     std::string out     = "-";    // "-" = PPM to standard output, "none" = no image
+    std::string save_linear;      // also write the image before post-processing (PFM)
+
+    // GPU (Checkpoint 6, gpu/): --mode gpu renders the neon coast on the graphics card.
+    bool        gpu       = false;
+    int         gpu_group_w = 8, gpu_group_h = 8;   // work-group size
+    int         gpu_batch = 1;    // samples per pixel in one kernel start
+    std::string gpu_check;        // geometry check instead of a render: picture file or "none"
 };
 
 static void print_usage() {
@@ -410,7 +420,8 @@ static void print_usage() {
         "  --width W      image width (default: the scene's)\n"
         "  --spp N        samples per pixel (default: the scene's)\n"
         "  --depth D      max ray depth (default: the scene's)\n"
-        "  --mode M       sequential (default) or openmp\n"
+        "  --mode M       sequential (default), openmp, or gpu (scenes 11 and 12; needs a build\n"
+        "                 with OpenCL, see gpu/gpu_render.h)\n"
         "  --threads T    number of OpenMP threads, 0 = all hardware threads\n"
         "                 (the OpenMP schedule is taken from OMP_SCHEDULE, e.g. guided,1;\n"
         "                 if it is not set, dynamic,1)\n"
@@ -418,9 +429,16 @@ static void print_usage() {
         "  --seed S       random seed of the samples (the scene itself stays the same)\n"
         "  --out FILE     write the PPM image to FILE; - = standard output (default),\n"
         "                 none = do not write it (for time measurements)\n"
+        "  --save-linear FILE  also write the image before post-processing (linear floats, PFM),\n"
+        "                 for tools/compare_images.py\n"
+        "  --gpu-group WxH  (mode gpu) work-group size, default 8x8\n"
+        "  --gpu-batch N  (mode gpu) samples per pixel in one kernel start, default 1\n"
+        "  --gpu-check FILE  (mode gpu) instead of rendering, compare the first hit of every pixel\n"
+        "                 with the CPU and write a picture of the differences (none = no picture)\n"
         "\n"
         "At the end one line for scripts is printed to standard error:\n"
-        "  RESULT scene=.. width=.. height=.. spp=.. depth=.. mode=.. threads=.. bvh=.. build_s=.. render_s=..\n";
+        "  RESULT scene=.. width=.. height=.. spp=.. depth=.. mode=.. threads=.. bvh=.. build_s=.. render_s=..\n"
+        "(mode gpu adds the times of the GPU phases after render_s).\n";
 }
 
 static bool parse_args(int argc, char** argv, settings& s) {
@@ -436,12 +454,19 @@ static bool parse_args(int argc, char** argv, settings& s) {
         else if (arg == "--threads") s.threads = std::atoi(val.c_str());
         else if (arg == "--seed")    s.seed    = unsigned(std::strtoul(val.c_str(), nullptr, 10));
         else if (arg == "--out")     s.out     = val;
-        else if (arg == "--mode") { if (!parse_render_mode(val, s.mode)) return false; }
+        else if (arg == "--save-linear") s.save_linear = val;
+        else if (arg == "--gpu-batch")   s.gpu_batch   = std::atoi(val.c_str());
+        else if (arg == "--gpu-check")   s.gpu_check   = val;
+        else if (arg == "--gpu-group") {
+            if (std::sscanf(val.c_str(), "%dx%d", &s.gpu_group_w, &s.gpu_group_h) != 2) return false;
+        }
+        else if (arg == "--mode" && val == "gpu") s.gpu = true;
+        else if (arg == "--mode") { if (!parse_render_mode(val, s.mode)) return false; s.gpu = false; }
         else if (arg == "--bvh")  { if (!parse_bvh_kind(val, s.bvh)) return false; }
         else return false;
     }
     return s.scene >= 1 && s.scene <= 12 && s.width >= 0 && s.spp >= 0 && s.depth >= 0 &&
-           s.threads >= 0;
+           s.threads >= 0 && s.gpu_batch >= 1 && s.gpu_group_w >= 1 && s.gpu_group_h >= 1;
 }
 
 static scene build_scene(int n) {
@@ -467,6 +492,25 @@ static bool write_ppm(std::ostream& out, const std::vector<color>& image, int wi
     return bool(out);
 }
 
+// The linear image (before post-processing) as PFM, "portable float map": the header
+// "PF / width height / -1" (-1 = little endian), then 3 floats per pixel, bottom row first.
+static bool write_pfm(const std::string& path, const std::vector<color>& image, int width, int height) {
+    make_parent_dirs(path);
+    std::ofstream f(path.c_str(), std::ios::binary);
+    f << "PF\n" << width << ' ' << height << "\n-1\n";
+    std::vector<float> row(size_t(width) * 3);
+    for (int j = height - 1; j >= 0; j--) {
+        for (int i = 0; i < width; i++) {
+            const color& c = image[size_t(j) * size_t(width) + size_t(i)];
+            row[3 * size_t(i)]     = float(c.x());
+            row[3 * size_t(i) + 1] = float(c.y());
+            row[3 * size_t(i) + 2] = float(c.z());
+        }
+        f.write(reinterpret_cast<const char*>(row.data()), std::streamsize(row.size() * sizeof(float)));
+    }
+    return bool(f);
+}
+
 
 int main(int argc, char** argv) {
     settings s;
@@ -476,6 +520,23 @@ int main(int argc, char** argv) {
     }
     if (s.mode == render_mode::sequential) s.threads = 1;
     if (s.threads == 0) s.threads = int(std::max(1u, std::thread::hardware_concurrency()));
+    if (s.gpu) {
+        // The GPU renders only the neon coast (its kernels know its materials and lights), with
+        // the binary BVH of bvh.h, which is copied to the GPU node by node.
+        if (s.scene != 11 && s.scene != 12) {
+            std::cerr << "ERROR: --mode gpu renders the neon coast only (--scene 11 or 12).\n";
+            return 1;
+        }
+        if (std::string(gpu_backend_name()) == "none") {
+            std::cerr << "ERROR: --mode gpu is not available in this build (OpenCL was not found,"
+                         " see ENABLE_OPENCL in CMakeLists.txt).\n";
+            return 3;
+        }
+        if (s.bvh != bvh_kind::binary)
+            std::clog << "Note: --mode gpu always uses the binary BVH (--bvh binary).\n";
+        s.bvh = bvh_kind::binary;
+        s.threads = 1;                    // one CPU thread drives the GPU
+    }
 
     if (s.bvh == bvh_kind::bvh4_simd && !bvh4_simd_available()) {
         std::cerr << "ERROR: --bvh bvh4-simd is not available in this build (built without AVX2,"
@@ -494,23 +555,77 @@ int main(int argc, char** argv) {
     auto t1 = std::chrono::steady_clock::now();
 
     const int width = sc.cam.width(), height = sc.cam.height();
+    const char* mode_name = s.gpu ? "gpu" : render_mode_name(s.mode);
     std::clog << "Scene " << s.scene << ": " << width << "x" << height << ", "
               << sc.cam.samples_per_pixel << " spp, depth " << sc.cam.max_depth << ", "
-              << render_mode_name(s.mode) << ", " << s.threads << " thread(s), BVH "
+              << mode_name << ", " << s.threads << " thread(s), BVH "
               << bvh_kind_name(s.bvh) << "\n";
 
     std::vector<color> image;
-    if (!render_image(sc.cam, sc.world, image, s.mode, s.threads, s.seed)) {
+    gpu_stats gst;                        // GPU only: times of the phases
+    double export_s = 0;                  // GPU only: CPU scene -> flat arrays
+    if (s.gpu) {
+        // GPU (gpu/): the scene is copied into flat arrays, which the GPU kernels read.
+        std::string error;
+        auto te = std::chrono::steady_clock::now();
+        gpu_scene gs;
+        gpu_exporter exporter;
+        if (!exporter.export_scene(sc.world, sc.cam, *sc.lighting, s.seed, gs, error)) {
+            std::cerr << "ERROR: the scene cannot be copied to the GPU: " << error << "\n";
+            return 3;
+        }
+        export_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - te).count();
+        std::clog << "Scene exported to flat arrays in " << export_s << " s\n";
+
+        gpu_options opt;
+        opt.group_w = s.gpu_group_w;
+        opt.group_h = s.gpu_group_h;
+        opt.batch   = s.gpu_batch;
+        if (!s.gpu_check.empty()) {       // only the geometry check (gpu/gpu_check.h)
+            if (!gpu_geometry_check(sc.world, sc.cam, gs, opt, s.gpu_check, error)) {
+                std::cerr << "ERROR: GPU (" << gpu_backend_name() << "): " << error << "\n";
+                return 3;
+            }
+            return 0;
+        }
+        std::vector<float4> gpu_image;
+        if (!gpu_render(gs, sc.cam.samples_per_pixel, opt, gpu_image, gst, error)) {
+            std::cerr << "ERROR: GPU (" << gpu_backend_name() << "): " << error << "\n";
+            return 3;
+        }
+        image.resize(gpu_image.size());
+        for (size_t i = 0; i < gpu_image.size(); i++)
+            image[i] = color(gpu_image[i].x, gpu_image[i].y, gpu_image[i].z);
+    } else if (!render_image(sc.cam, sc.world, image, s.mode, s.threads, s.seed)) {
         std::cerr << "ERROR: mode '" << render_mode_name(s.mode)
                   << "' is not available in this build (built without OpenMP?).\n";
         return 3;
     }
-    if (sc.post.enabled) postprocess(image, width, height, sc.post);
     auto t2 = std::chrono::steady_clock::now();
 
-    std::chrono::duration<double> build_s = t1 - t0, render_s = t2 - t1;
+    // The linear image before post-processing (not part of the measured time).
+    if (!s.save_linear.empty() && !write_pfm(s.save_linear, image, width, height)) {
+        std::cerr << "ERROR: could not write " << s.save_linear << "\n";
+        return 2;
+    }
+
+    auto tp = std::chrono::steady_clock::now();
+    if (sc.post.enabled) postprocess(image, width, height, sc.post);
+    std::chrono::duration<double> post_s = std::chrono::steady_clock::now() - tp;
+
+    // render_s = rendering + post-processing (for the GPU: also the export, the setup, the
+    // copies to and from the GPU), build_s = scene + BVH.
+    std::chrono::duration<double> build_s = t1 - t0, render_s = (t2 - t1) + post_s;
     std::clog << "Render time: " << render_s.count() << " seconds (scene + BVH: "
               << build_s.count() << " s)\n";
+    if (s.gpu) {
+        std::clog << "  GPU phases: export " << export_s << " s, setup + kernel compile " << gst.setup_s
+                  << " s, upload " << gst.upload_s << " s, " << gst.launches << " kernel starts "
+                  << gst.launches_s << " s (of that in the kernels " << gst.kernel_s << " s), readback "
+                  << gst.readback_s << " s, post-processing " << post_s.count() << " s\n";
+        if (gst.bad_samples > 0)
+            std::clog << "  WARNING: " << gst.bad_samples << " samples were NaN/infinite and left out\n";
+    }
 
     if (s.out == "-") {
         write_ppm(std::cout, image, width, height);
@@ -526,10 +641,24 @@ int main(int argc, char** argv) {
     char line[256];
     std::snprintf(line, sizeof(line),
                   "RESULT scene=%d width=%d height=%d spp=%d depth=%d mode=%s threads=%d "
-                  "bvh=%s build_s=%.4f render_s=%.4f\n",
+                  "bvh=%s build_s=%.4f render_s=%.4f",
                   s.scene, width, height, sc.cam.samples_per_pixel, sc.cam.max_depth,
-                  render_mode_name(s.mode), s.threads, bvh_kind_name(s.bvh), build_s.count(),
+                  mode_name, s.threads, bvh_kind_name(s.bvh), build_s.count(),
                   render_s.count());
-    std::clog << line;
+    std::string result = line;
+    if (s.gpu) {
+        // Extra fields after render_s (scripts that read render_s keep working).
+        std::string device = gst.device;
+        for (size_t i = 0; i < device.size(); i++) if (device[i] == ' ') device[i] = '_';
+        char gpu_line[512];
+        std::snprintf(gpu_line, sizeof(gpu_line),
+                      " export_s=%.4f setup_s=%.4f upload_s=%.4f kernel_s=%.4f launches_s=%.4f "
+                      "readback_s=%.4f post_s=%.4f group=%dx%d batch=%d bad=%.0f device=%s",
+                      export_s, gst.setup_s, gst.upload_s, gst.kernel_s, gst.launches_s,
+                      gst.readback_s, post_s.count(), s.gpu_group_w, s.gpu_group_h, s.gpu_batch,
+                      gst.bad_samples, device.c_str());
+        result += gpu_line;
+    }
+    std::clog << result << "\n";
     return 0;
 }
