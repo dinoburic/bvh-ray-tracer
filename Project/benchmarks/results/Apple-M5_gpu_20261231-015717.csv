@@ -1,0 +1,4 @@
+part,label,mode,threads,width,height,spp,depth,group,batch,build_s,render_s,export_s,setup_s,upload_s,kernel_s,launches_s,readback_s,post_s,device,cooldown_s
+modes,sequential,sequential,1,640,360,16,10,,,1.4932,58.7748,,,,,,,,,90.0
+modes,openmp,openmp,10,640,360,16,10,,,1.4721,10.4110,,,,,,,,,90.0
+modes,gpu,gpu,1,640,360,16,10,8x8,1,1.4543,4.4404,0.0990,0.0428,0.0009,4.2630,4.2632,0.0006,0.0163,Apple_M5,90.0

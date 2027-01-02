@@ -26,6 +26,7 @@
 
 
 class bvh_node : public hittable {
+    friend class ::gpu_exporter;   // copies the data into flat arrays for the GPU (gpu/gpu_export.h)
   public:
     bvh_node(hittable_list list) : bvh_node(list.objects, 0, list.objects.size()) {
         // This constructor (without span indices) creates an

@@ -5,6 +5,7 @@
 
 
 class sphere : public hittable {
+    friend class ::gpu_exporter;   // copies the data into flat arrays for the GPU (gpu/gpu_export.h)
   public:
     sphere(const point3& static_center, double radius, shared_ptr<material> mat)
       : center(static_center), radius(std::fmax(0,radius)), mat(mat)

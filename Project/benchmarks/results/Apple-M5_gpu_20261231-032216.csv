@@ -1,0 +1,3 @@
+part,label,mode,threads,width,height,spp,depth,group,batch,build_s,render_s,export_s,setup_s,upload_s,kernel_s,launches_s,readback_s,post_s,device,cooldown_s
+full,gpu,gpu,1,1280,720,256,10,8x8,1,1.4209,314.7526,0.0974,0.0495,0.0008,314.5269,314.5325,0.0036,0.0602,Apple_M5,180.0
+full,openmp,openmp,10,1280,720,256,10,,,1.4236,1366.7545,,,,,,,,,180.0

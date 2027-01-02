@@ -92,6 +92,7 @@ class material {
 // It scatters incoming rays in random directions around the surface normal and does not create sharp reflections.
 // Its texture or albedo determines how much light is absorbed or reflected at each point.
 class lambertian : public material {
+    friend class ::gpu_exporter;   // copies the data into flat arrays for the GPU (gpu/gpu_export.h)
   public:
     lambertian(const color& albedo) : tex(make_shared<solid_color>(albedo)) {}
     lambertian(shared_ptr<texture> tex) : tex(tex) {}
@@ -126,6 +127,7 @@ class lambertian : public material {
 // It reflects rays around the surface normal, while fuzz controls how blurry or rough the reflection is.
 // A fuzz value of zero produces a sharp reflection, while larger values produce a more scattered reflection.
 class metal : public material {
+    friend class ::gpu_exporter;   // copies the data into flat arrays for the GPU (gpu/gpu_export.h)
   public:
     metal(const color& albedo, double fuzz) : albedo(albedo), fuzz(fuzz < 1 ? fuzz : 1) {}
 
@@ -201,6 +203,7 @@ class dielectric : public material {
 // The texture defines the emitted color and intensity, making the object act as a light source in the scene.
 // It does not scatter incoming rays because its main purpose is to illuminate other objects.
 class diffuse_light : public material {
+    friend class ::gpu_exporter;   // copies the data into flat arrays for the GPU (gpu/gpu_export.h)
   public:
     diffuse_light(shared_ptr<texture> tex) : tex(tex) {}
     diffuse_light(const color& emit) : tex(make_shared<solid_color>(emit)) {}
@@ -263,6 +266,7 @@ class normal_perturbation {
 // ggx = true: the micro-facet normals of the coat follow the GGX distribution (alpha =
 // roughness) instead of "normal + roughness * random vector in the ball", see scatter_info.
 class glossy : public material {
+    friend class ::gpu_exporter;   // copies the data into flat arrays for the GPU (gpu/gpu_export.h)
   public:
     glossy(shared_ptr<texture> albedo, double roughness, double coat = 1.0, double ior = 1.5)
       : coat_color(1,1,1), albedo(albedo), roughness(roughness), coat(coat), ior(ior) {}
