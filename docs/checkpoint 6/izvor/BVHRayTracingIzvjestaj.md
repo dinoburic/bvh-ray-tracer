@@ -9,7 +9,7 @@ authors:
   - { name: Ali Fazlić, id: 2590/2026 }
   - { name: Zijad Doglod, id: 2576/2026 }
   - { name: Ajdin Dželo, id: 2527/19540 }
-date: Sarajevo, decembar 2026.
+date: Sarajevo, januar 2027.
 footer: "P16: BVH Ray Tracer  |  Checkpoint 6"
 language: bs
 
