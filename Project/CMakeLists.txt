@@ -111,44 +111,55 @@ endif()
 
 #----------------------------------------------------------------------------------------------
 # GPU (Checkpoint 6): `raytracer --mode gpu` renders the neon coast on the graphics card with
-# OpenCL (src/gpu). The kernels (src/gpu/kernels/*.cl) are compiled by the OpenCL driver when
-# the program starts, so CMake only has to find the OpenCL library; their folder is passed as
-# RT_GPU_DIR (it can also be set as an environment variable when the program runs).
-# Without OpenCL the program is built as before, only without --mode gpu.
+# OpenCL (src/gpu), and `interactive --mode gpu` takes its samples from the GPU. The kernels
+# (src/gpu/kernels/*.cl) are compiled by the OpenCL driver when the program starts, so CMake only
+# has to find the OpenCL library; their folder is passed as RT_GPU_DIR (it can also be set as an
+# environment variable when the program runs).
+# Without OpenCL the programs are built as before, only without --mode gpu.
 #   cmake -B build -DENABLE_OPENCL=OFF   # build without the GPU version
 #----------------------------------------------------------------------------------------------
-option(ENABLE_OPENCL "Build the OpenCL GPU renderer (raytracer --mode gpu)" ON)
+option(ENABLE_OPENCL "Build the OpenCL GPU renderer (raytracer / interactive --mode gpu)" ON)
 if(ENABLE_OPENCL)
     find_package(OpenCL)
 endif()
+set(RT_GPU_ENABLED OFF)
 if(ENABLE_OPENCL AND OpenCL_FOUND)
-    set(RT_GPU_KERNELS
+    set(RT_GPU_ENABLED ON)
+endif()
+
+# Adds the OpenCL backend to a program (raytracer here, interactive below).
+function(rt_use_gpu target)
+    set(kernels
         src/gpu/kernels/common.cl
         src/gpu/kernels/geometry.cl
         src/gpu/kernels/textures.cl
         src/gpu/kernels/materials.cl
         src/gpu/kernels/sky_lights.cl
         src/gpu/kernels/path_tracer.cl)
-    set_source_files_properties(${RT_GPU_KERNELS} PROPERTIES HEADER_FILE_ONLY ON)
-    target_sources(raytracer PRIVATE
+    set_source_files_properties(${kernels} PROPERTIES HEADER_FILE_ONLY ON)
+    target_sources(${target} PRIVATE
         src/gpu/opencl_render.cc
         src/gpu/gpu_render.h
         src/gpu/gpu_export.h
         src/gpu/gpu_check.h
         src/gpu/gpu_scene.h
         src/gpu/gpu_types.h
-        ${RT_GPU_KERNELS})
-    target_link_libraries(raytracer PRIVATE OpenCL::OpenCL)
-    target_compile_definitions(raytracer PRIVATE
+        ${kernels})
+    target_link_libraries(${target} PRIVATE OpenCL::OpenCL)
+    target_compile_definitions(${target} PRIVATE
         RT_HAVE_GPU=1
         CL_TARGET_OPENCL_VERSION=120
         RT_GPU_DIR="${CMAKE_CURRENT_SOURCE_DIR}/src/gpu")
     if(APPLE)
-        target_compile_definitions(raytracer PRIVATE CL_SILENCE_DEPRECATION)   # OpenCL is deprecated on macOS, but works
+        target_compile_definitions(${target} PRIVATE CL_SILENCE_DEPRECATION)   # OpenCL is deprecated on macOS, but works
     endif()
+endfunction()
+
+if(RT_GPU_ENABLED)
+    rt_use_gpu(raytracer)
     message(STATUS "OpenCL found: raytracer --mode gpu enabled")
 else()
-    message(STATUS "OpenCL not used: raytracer is built without --mode gpu")
+    message(STATUS "OpenCL not used: raytracer and interactive are built without --mode gpu")
 endif()
 
 # Clang automatic vectorization diagnostics (clang-cl only: the /clang: prefix is clang-cl syntax,
@@ -207,7 +218,7 @@ if(BUILD_ANIMATION)
     rt_compile_options(animation)
 
     # Interactive viewer with temporal (progressive) accumulation and reprojection.
-    # --mode openmp (OpenMP, if found) or sequential.
+    # --mode openmp (OpenMP, if found), sequential, or gpu (OpenCL, if found).
     add_executable(interactive
         src/interactive.cc
         src/gl_display.h
@@ -227,6 +238,10 @@ if(BUILD_ANIMATION)
 
     if(OpenMP_CXX_FOUND)
         target_link_libraries(interactive PRIVATE OpenMP::OpenMP_CXX)
+    endif()
+    if(RT_GPU_ENABLED)
+        rt_use_gpu(interactive)
+        message(STATUS "OpenCL found: interactive --mode gpu enabled")
     endif()
 
     # Walkthrough of the neon coast: free flight with reprojection, denoising and a display

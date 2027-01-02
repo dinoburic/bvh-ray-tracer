@@ -448,3 +448,146 @@ bool gpu_primary_hits(const gpu_scene& sc, const gpu_options& opt,
     st.launches = 1;
     return true;
 }
+
+
+//==============================================================================================
+// gpu_sampler: the interactive program (interactive --mode gpu), see the comment in gpu_render.h.
+// The same steps as gpu_render, split into calls: open = steps 1-3, then one sample at a time.
+//==============================================================================================
+
+// Everything that stays on the GPU while the interactive program runs.
+struct gpu_sampler::state {
+    cl_session          cl;                  // device, program and the scene (as in gpu_render)
+    cl_kernel           kernel  = nullptr;   // render_samples, started for one sample
+    cl_mem              samples = nullptr;   // one float4 per pixel: the sample of this pass
+    cl_kernel           hits_kernel = nullptr;   // primary_hits: the G-buffer of the reprojection
+    cl_mem              hits = nullptr;      // its output: one float4 per pixel (normal, t) ...
+    cl_mem              materials = nullptr; // ... and one int (the material, not used here)
+    size_t              global[2] = {0, 0};  // the grid of threads of the whole image
+    size_t              local[2]  = {0, 0};  // the work-group
+    int                 width = 0, height = 0;
+    std::vector<float4> zeros;               // zeros, to clear rows before they are traced
+};
+
+gpu_sampler::gpu_sampler() : st(nullptr) {}
+
+gpu_sampler::~gpu_sampler() { delete st; }      // ~cl_session gives back every OpenCL object
+
+bool gpu_sampler::open(const gpu_scene& sc, const gpu_options& opt, gpu_stats& stats,
+                       std::string& error) {
+    delete st;
+    st = new state();
+    state& S = *st;
+    if (!open_session(S.cl, sc, stats, error)) return false;       // steps 1-3 of gpu_render
+
+    S.width  = sc.params.width;
+    S.height = sc.params.height;
+    const size_t pixels = size_t(S.width) * size_t(S.height);
+    S.zeros.assign(pixels, float4());
+    S.samples = S.cl.new_buffer(CL_MEM_READ_WRITE | CL_MEM_COPY_HOST_PTR, pixels * sizeof(float4),
+                                S.zeros.data(), error);
+    if (!S.samples) return false;
+
+    // The kernel of the still image. Arguments: 0-9 the scene, 10 the buffer, 11 the number of
+    // the sample (set by trace_rows), 12 the samples per start (here always 1).
+    S.kernel = S.cl.new_kernel("render_samples", error);
+    if (!S.kernel || !set_scene_args(S.cl, S.kernel, error)) return false;
+    const cl_int one = 1;
+    if (!cl_ok(clSetKernelArg(S.kernel, 10, sizeof(cl_mem), &S.samples), "clSetKernelArg", error) ||
+        !cl_ok(clSetKernelArg(S.kernel, 12, sizeof(cl_int), &one), "clSetKernelArg", error))
+        return false;
+
+    // The kernel of the geometry check, for the G-buffer: arguments 0-9 the scene, 10 the hits,
+    // 11 the materials.
+    S.hits      = S.cl.new_buffer(CL_MEM_WRITE_ONLY, pixels * sizeof(float4), nullptr, error);
+    S.materials = S.hits ? S.cl.new_buffer(CL_MEM_WRITE_ONLY, pixels * sizeof(cl_int), nullptr, error) : nullptr;
+    if (!S.materials) return false;
+    S.hits_kernel = S.cl.new_kernel("primary_hits", error);
+    if (!S.hits_kernel || !set_scene_args(S.cl, S.hits_kernel, error)) return false;
+    if (!cl_ok(clSetKernelArg(S.hits_kernel, 10, sizeof(cl_mem), &S.hits), "clSetKernelArg", error) ||
+        !cl_ok(clSetKernelArg(S.hits_kernel, 11, sizeof(cl_mem), &S.materials), "clSetKernelArg", error))
+        return false;
+    return launch_grid(S.cl, S.kernel, sc, opt, S.global, S.local, error);
+}
+
+bool gpu_sampler::set_camera(const gpu_params& params, std::string& error) {
+    if (!st) { error = "gpu_sampler::open was not called"; return false; }
+    if (params.width != st->width || params.height != st->height) {
+        error = "the image size cannot change after gpu_sampler::open";
+        return false;
+    }
+    // The kernel reads the parameters from constant memory; this copy replaces them. The queue
+    // runs its commands in order, so every later kernel start sees the new camera.
+    return cl_ok(clEnqueueWriteBuffer(st->cl.queue, st->cl.params, CL_TRUE, 0, sizeof(gpu_params),
+                                      &params, 0, nullptr, nullptr),
+                 "clEnqueueWriteBuffer (params)", error);
+}
+
+bool gpu_sampler::trace_rows(int sample, int first_row, int rows, std::vector<float4>& samples,
+                             std::string& error) {
+    if (!st) { error = "gpu_sampler::open was not called"; return false; }
+    state& S = *st;
+    if (first_row < 0 || first_row >= S.height || rows < 1) {
+        error = "trace_rows: the rows are outside the image";
+        return false;
+    }
+    rows = std::min(rows, S.height - first_row);
+
+    // 1. Clear the rows: the kernel ADDS its sample to the buffer (accum[pixel] += ...).
+    const size_t row_bytes = size_t(S.width) * sizeof(float4);
+    if (!cl_ok(clEnqueueWriteBuffer(S.cl.queue, S.samples, CL_TRUE, size_t(first_row) * row_bytes,
+                                    size_t(rows) * row_bytes, S.zeros.data(), 0, nullptr, nullptr),
+               "clEnqueueWriteBuffer (clear rows)", error))
+        return false;
+
+    // 2. The kernel for these rows only. The grid starts at row first_row (the global offset:
+    //    get_global_id(1) in the kernel then counts from first_row) and is `rows` high, rounded
+    //    up to whole work-groups (threads below the image return at once, as in gpu_render).
+    const cl_int number = sample;
+    if (!cl_ok(clSetKernelArg(S.kernel, 11, sizeof(cl_int), &number), "clSetKernelArg", error))
+        return false;
+    const size_t offset[2] = {0, size_t(first_row)};
+    const size_t global[2] = {S.global[0], (size_t(rows) + S.local[1] - 1) / S.local[1] * S.local[1]};
+    cl_event ev;
+    if (!cl_ok(clEnqueueNDRangeKernel(S.cl.queue, S.kernel, 2, offset, global, S.local, 0, nullptr, &ev),
+               "clEnqueueNDRangeKernel (render_samples)", error))
+        return false;
+    const cl_int wait = clWaitForEvents(1, &ev);
+    cl_int status = CL_COMPLETE;
+    clGetEventInfo(ev, CL_EVENT_COMMAND_EXECUTION_STATUS, sizeof(status), &status, nullptr);
+    clReleaseEvent(ev);
+    if (wait != CL_SUCCESS || status < 0) {
+        error = "the kernel stopped with an error (OpenCL " + std::to_string(wait != CL_SUCCESS ? wait : status) + ")";
+        return false;
+    }
+
+    // 3. The samples of these rows back to the host.
+    samples.resize(size_t(rows) * size_t(S.width));
+    return cl_ok(clEnqueueReadBuffer(S.cl.queue, S.samples, CL_TRUE, size_t(first_row) * row_bytes,
+                                     size_t(rows) * row_bytes, samples.data(), 0, nullptr, nullptr),
+                 "clEnqueueReadBuffer (samples)", error);
+}
+
+bool gpu_sampler::primary_hits(std::vector<float4>& hits, std::string& error) {
+    if (!st) { error = "gpu_sampler::open was not called"; return false; }
+    state& S = *st;
+    // The whole image in one kernel start (one ray per pixel is fast), then the hits back. The
+    // kernel writes every pixel, so the buffer needs no clearing.
+    cl_event ev;
+    if (!cl_ok(clEnqueueNDRangeKernel(S.cl.queue, S.hits_kernel, 2, nullptr, S.global, S.local, 0, nullptr, &ev),
+               "clEnqueueNDRangeKernel (primary_hits)", error))
+        return false;
+    const cl_int wait = clWaitForEvents(1, &ev);
+    cl_int status = CL_COMPLETE;
+    clGetEventInfo(ev, CL_EVENT_COMMAND_EXECUTION_STATUS, sizeof(status), &status, nullptr);
+    clReleaseEvent(ev);
+    if (wait != CL_SUCCESS || status < 0) {
+        error = "the kernel stopped with an error (OpenCL " + std::to_string(wait != CL_SUCCESS ? wait : status) + ")";
+        return false;
+    }
+    const size_t pixels = size_t(S.width) * size_t(S.height);
+    hits.resize(pixels);
+    return cl_ok(clEnqueueReadBuffer(S.cl.queue, S.hits, CL_TRUE, 0, pixels * sizeof(float4), hits.data(),
+                                     0, nullptr, nullptr),
+                 "clEnqueueReadBuffer (hits)", error);
+}

@@ -32,6 +32,12 @@
 // reprojects and starts a new one. sequential: the same loop on the main thread only. GLFW and
 // OpenGL are only ever called from the main thread.
 //
+// GPU (--mode gpu, scenes 11 and 12, Checkpoint 6). The samples are computed on the graphics
+// card by the kernel of the still image (gpu/, raytracer --mode gpu): the scene is copied to the
+// GPU once, and every pass asks the GPU for one new sample of every pixel (gpu_pass below). The
+// host adds the samples to the same accumulation buffer, so the reprojection, the display and
+// the controls are the same as in the CPU modes. Only the source of the samples changes.
+//
 // Usage:  interactive [--scene N] [--width W] [--depth D] [--max-spp N] [--clamp C] [--keep-motion PX]
 //                     [--history-cap N] [--move-history N] [--no-reproject]
 //                     [--move-test DEG [--after-spp K]] [--out DIR]
@@ -73,12 +79,16 @@
 #include "gl_display.h"
 #include "parallel_render.h"
 
+#include "gpu/gpu_export.h"     // --mode gpu: the CPU scene -> flat arrays
+#include "gpu/gpu_render.h"     // --mode gpu: gpu_sampler (OpenCL in gpu/opencl_render.cc)
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
+#include <limits>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -114,6 +124,9 @@ struct settings {
 #endif
     int         refresh_hz  = 30;     // redraw the window at most this often while rendering
     bvh_kind    bvh         = bvh_kind::binary;   // --bvh, see bvh4.h
+    bool        gpu         = false;  // --mode gpu: the samples come from the GPU (scenes 11, 12)
+    double      gpu_band_ms = -1;     // --mode gpu: duration of one band of rows (see gpu_pass);
+                                      // -1 = 1000 / refresh_hz with a window, else the whole image
 };
 
 static void print_usage() {
@@ -141,8 +154,12 @@ static void print_usage() {
         "  --seed N          random seed for the samples; the scene stays the same\n"
         "  --out DIR         folder for saved PNG images (default output)\n"
         "  --mode M          openmp (default if built with OpenMP; threads from\n"
-        "                    OMP_NUM_THREADS, schedule from OMP_SCHEDULE, default dynamic,1)\n"
-        "                    or sequential\n"
+        "                    OMP_NUM_THREADS, schedule from OMP_SCHEDULE, default dynamic,1),\n"
+        "                    sequential, or gpu (scenes 11 and 12: the samples are computed on\n"
+        "                    the graphics card; needs a build with OpenCL, see gpu/gpu_render.h)\n"
+        "  --gpu-band-ms MS  (mode gpu) a pass is started in bands of rows of about MS ms each,\n"
+        "                    so the window stays responsive (default 1000 / --refresh-hz;\n"
+        "                    0 = the whole image at once, the default without a window)\n"
         "  --refresh-hz N    redraw the window at most N times per second while rendering\n"
         "                    (default 30)\n"
         "  --bvh B           binary (default), bvh4 or bvh4-simd (needs an AVX2 build)\n"
@@ -178,7 +195,15 @@ static bool parse_args(int argc, char** argv, settings& s) {
         else if (arg == "--after-spp")    ok = next_int(s.after_spp);
         else if (arg == "--seed")         ok = next_int(s.seed);
         else if (arg == "--refresh-hz")   ok = next_int(s.refresh_hz);
-        else if (arg == "--mode" && a + 1 < argc) ok = parse_render_mode(argv[++a], s.mode);
+        else if (arg == "--gpu-band-ms")  ok = next_double(s.gpu_band_ms);
+        else if (arg == "--mode" && a + 1 < argc && std::string(argv[a + 1]) == "gpu") {
+            s.gpu = true;
+            a++;
+        }
+        else if (arg == "--mode" && a + 1 < argc) {
+            ok = parse_render_mode(argv[++a], s.mode);
+            s.gpu = false;
+        }
         else if (arg == "--bvh" && a + 1 < argc)  ok = parse_bvh_kind(argv[++a], s.bvh);
         else if (arg == "--no-reproject") s.reproject = false;
         else if (arg == "--no-window")    s.window = false;
@@ -191,7 +216,8 @@ static bool parse_args(int argc, char** argv, settings& s) {
     return (s.scene == 10 || s.scene == 11 || s.scene == 12) &&
            s.width >= 0 && s.depth >= 0 && s.max_spp > 0 && s.clamp >= 0 &&
            s.keep_motion >= 0 && s.history_cap >= 0 && s.move_history >= 0 && s.after_spp >= 0 &&
-           s.refresh_hz > 0 && !(s.fullscreen && !s.window);
+           s.refresh_hz > 0 && !(s.fullscreen && !s.window) &&
+           (s.gpu_band_ms == -1 || s.gpu_band_ms >= 0);
 }
 
 
@@ -281,6 +307,9 @@ struct accumulator {
 
     const post_settings*       post = nullptr;       // HDR scene: tone mapping of postprocess.h
     std::vector<double>        motion_x, motion_y;   // last motion vectors (new - old pixel)
+    // Computes the G-buffer of a view (the position and the hit flag of every pixel, as
+    // gbuffer_on_cpu). Empty = on the CPU; --mode gpu sets a function that uses the GPU.
+    std::function<void(const camera&, std::vector<point3>&, std::vector<char>&)> gbuffer_source;
     std::vector<char>          has_history;          // pixel got history in the last reprojection
     quadrant_stats             quadrants[4];
 
@@ -306,12 +335,24 @@ struct accumulator {
         std::fill(count.begin(), count.end(), 0.0);
     }
 
-    void fill_gbuffer(const camera& cam, const hittable& world) {
+    // G-buffer on the CPU: the ray through the center of every pixel, one after another.
+    void gbuffer_on_cpu(const camera& cam, const hittable& world, std::vector<point3>& pos,
+                        std::vector<char>& hit) const {
         for (int j = 0; j < height; j++)
             for (int i = 0; i < width; i++) {
                 int k = j * width + i;
-                ghit[k] = cam.primary_hit(i, j, world, gpos[k]) ? 1 : 0;
+                hit[k] = cam.primary_hit(i, j, world, pos[k]) ? 1 : 0;
             }
+    }
+
+    void compute_gbuffer(const camera& cam, const hittable& world, std::vector<point3>& pos,
+                         std::vector<char>& hit) const {
+        if (gbuffer_source) gbuffer_source(cam, pos, hit);
+        else                gbuffer_on_cpu(cam, world, pos, hit);
+    }
+
+    void fill_gbuffer(const camera& cam, const hittable& world) {
+        compute_gbuffer(cam, world, gpos, ghit);
     }
 
     // The camera moved from old_cam to new_cam: carries the accumulated colors over to the new
@@ -323,11 +364,7 @@ struct accumulator {
         // 1) G-buffer of the new view.
         std::vector<point3> new_pos(n);
         std::vector<char>   new_hit(n);
-        for (int j = 0; j < height; j++)
-            for (int i = 0; i < width; i++) {
-                int k = j * width + i;
-                new_hit[k] = new_cam.primary_hit(i, j, world, new_pos[k]) ? 1 : 0;
-            }
+        compute_gbuffer(new_cam, world, new_pos, new_hit);
 
         // 2) Motion vectors and the history found at the old position of every pixel.
         std::vector<color>  hist_avg(n, color(0,0,0));
@@ -571,6 +608,94 @@ static bool render_pass(const camera& cam, const hittable& world, accumulator& a
     return stop.load();
 }
 
+
+//----------------------------------------------------------------------------------------------
+// --mode gpu (Checkpoint 6): the samples come from the graphics card
+//----------------------------------------------------------------------------------------------
+
+enum class pass_result { finished, stopped, failed };
+
+// Times of the GPU passes, for the summary printed with --no-window.
+struct gpu_pass_times {
+    double kernels = 0;   // the GPU traces the bands and copies them back (host clock)
+    double host    = 0;   // the host adds the samples and converts the rows to bytes
+    int    passes  = 0;   // passes that were finished
+    long   bad     = 0;   // samples that came out as NaN or infinity (left out, should be 0)
+};
+
+// One pass of --mode gpu: every pixel gets one more sample, as in render_pass, but the sample
+// is computed by the GPU, with the kernel of the still image (render_samples in
+// gpu/kernels/path_tracer.cl, the same path tracer as on the CPU). The host adds it to the same
+// accumulation buffer as the CPU modes, with the same clamp and the same max_spp rule, so the
+// reprojection, the display and the controls do not change.
+//
+// A kernel that has started cannot be stopped, so the pass is started in bands of rows, each
+// taking about band_seconds (band_rows is adapted after every band; band_seconds = 0 means the
+// whole image at once). Every band is added as soon as it is back, like a row in render_row, and
+// between two bands the main thread services the window; a camera move stops the pass (the
+// bands already added keep their sample, as the finished rows do in the CPU modes). The GPU does
+// not know the sample counts, so it traces also the pixels that already have max_spp samples;
+// the host simply does not add those.
+// `sample` is the number of the sample: the random numbers of the kernel depend on it, so every
+// pass gets a new one (see run_gpu_pass in main).
+static pass_result gpu_pass(gpu_sampler& gpu, int sample, accumulator& acc,
+                            std::vector<unsigned char>& rgb, std::vector<float4>& samples,
+                            int max_spp, double clamp, double band_seconds, int group_h,
+                            int& band_rows, const std::function<bool()>& service_window,
+                            gpu_pass_times& times, std::string& error) {
+    typedef std::chrono::steady_clock clock;
+    const int width  = acc.width;
+    const int height = acc.height;
+
+    for (int first = 0; first < height; ) {
+        // 1. The GPU traces the band and copies it back.
+        const int rows = band_seconds > 0 ? std::min(band_rows, height - first) : height;
+        const auto t0 = clock::now();
+        if (!gpu.trace_rows(sample, first, rows, samples, error)) return pass_result::failed;
+        const double dt = std::chrono::duration<double>(clock::now() - t0).count();
+        times.kernels += dt;
+
+        // 2. The host adds the samples of the band (like render_row) and converts its rows for
+        //    the window.
+        const auto t1 = clock::now();
+        long bad = 0;
+#ifdef _OPENMP
+        #pragma omp parallel for schedule(static) reduction(+:bad)
+#endif
+        for (int r = 0; r < rows; r++) {
+            for (int i = 0; i < width; i++) {
+                const int k = (first + r) * width + i;            // the pixel in the image
+                const float4& g = samples[size_t(r) * width + i]; // its sample in the band
+                if (g.w > 0) {
+                    bad++;  // the path gave NaN / infinity: left out, the pixel gets its sample later
+                } else if (acc.count[k] < max_spp) {
+                    acc.sum[k]   += clamp_sample(color(g.x, g.y, g.z), clamp);
+                    acc.count[k] += 1;
+                }
+                acc.pixel_to_bytes(k, &rgb[size_t(k) * 3]);
+            }
+        }
+        times.bad  += bad;
+        times.host += std::chrono::duration<double>(clock::now() - t1).count();
+        first += rows;
+
+        // 3. The next band gets as many rows as fit into band_seconds, rounded to the nearest
+        //    multiple of the work-group height; at most twice as many as before (a fast band
+        //    must not make the next one huge) and at most the image.
+        if (band_seconds > 0 && dt > 0) {
+            const double fit   = rows * band_seconds / dt;      // rows that fit into band_seconds
+            const int    limit = std::min(2 * band_rows, height);
+            const int    want  = fit < limit ? int(fit + 0.5) : limit;
+            band_rows = std::max(group_h, (want + group_h / 2) / group_h * group_h);
+        }
+
+        // 4. The window; a camera move stops the pass.
+        if (first < height && service_window && service_window()) return pass_result::stopped;
+    }
+    times.passes++;
+    return pass_result::finished;
+}
+
 //----------------------------------------------------------------------------------------------
 // Main
 //----------------------------------------------------------------------------------------------
@@ -582,6 +707,22 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    if (s.gpu) {
+        if (s.scene == 10) {
+            std::cerr << "ERROR: --mode gpu renders the neon coast only (--scene 11 or 12).\n";
+            return 3;
+        }
+        if (std::string(gpu_backend_name()) == "none") {
+            std::cerr << "ERROR: --mode gpu is not available in this build (OpenCL was not found,"
+                         " see ENABLE_OPENCL in CMakeLists.txt).\n";
+            return 3;
+        }
+        if (s.bvh != bvh_kind::binary) {
+            // The GPU gets the binary BVH (gpu/gpu_export.h), as in raytracer --mode gpu.
+            std::clog << "Note: --mode gpu always uses the binary BVH (--bvh binary).\n";
+            s.bvh = bvh_kind::binary;
+        }
+    }
     if (s.bvh == bvh_kind::bvh4_simd && !bvh4_simd_available()) {
         std::cerr << "ERROR: --bvh bvh4-simd is not available in this build (built without AVX2,"
                      " see ENABLE_AVX2 in CMakeLists.txt).\n";
@@ -649,9 +790,56 @@ int main(int argc, char** argv) {
     const int width  = s.width;
     const int height = cam.height();
 
+    // --mode gpu: the scene is copied into flat arrays (gpu/gpu_export.h) and to the GPU, once.
+    gpu_scene   gpu_data;
+    gpu_sampler gpu;
+    gpu_params  gpu_camera;           // gpu_data.params with the camera of the current pass
+    const int   gpu_group_h = gpu_options().group_h;    // work-groups of 8 x 8, as for the still image
+    if (s.gpu) {
+        std::string error;
+        gpu_exporter exporter;
+        if (!exporter.export_scene(world, cam, *neon_scene.lighting, unsigned(s.seed), gpu_data, error)) {
+            std::cerr << "ERROR: the scene cannot be copied to the GPU: " << error << "\n";
+            return 3;
+        }
+        gpu_stats st;
+        if (!gpu.open(gpu_data, gpu_options(), st, error)) {
+            std::cerr << "ERROR: GPU (" << gpu_backend_name() << "): " << error << "\n";
+            return 3;
+        }
+        gpu_camera = gpu_data.params;
+        std::clog << "GPU ready: kernels compiled and checked in " << st.setup_s
+                  << " s, scene copied in " << st.upload_s * 1000 << " ms\n";
+    }
+
     accumulator acc;
     acc.init(width, height);
     if (neon) acc.post = &neon_scene.post;
+
+    // --mode gpu: the G-buffer of the reprojection (the first hit of every pixel) is computed
+    // by the GPU too, with the kernel of the geometry check. On the CPU it is one ray per pixel on
+    // one thread, which at full screen takes longer than a whole GPU pass. The hit point is
+    // computed from t on the CPU ray (gpu_exporter::center_ray), as camera::primary_hit does.
+    std::vector<float4> gpu_hits;
+    if (s.gpu) acc.gbuffer_source = [&](const camera& c, std::vector<point3>& pos, std::vector<char>& hit) {
+        std::string error;
+        gpu_params p = gpu_data.params;
+        gpu_exporter::camera_params(c, p);
+        if (!gpu.set_camera(p, error) || !gpu.primary_hits(gpu_hits, error)) {
+            std::cerr << "ERROR: GPU (" << gpu_backend_name() << "): " << error
+                      << " (G-buffer computed on the CPU)\n";
+            acc.gbuffer_on_cpu(c, world, pos, hit);
+            return;
+        }
+        for (int j = 0; j < height; j++)
+            for (int i = 0; i < width; i++) {
+                const int   k = j * width + i;
+                const float t = gpu_hits[size_t(k)].w;
+                const ray   r = gpu_exporter::center_ray(c, i, j);
+                hit[k] = t > 0 ? 1 : 0;
+                pos[k] = t > 0 ? r.at(t) : r.origin() + 1e7 * unit_vector(r.direction());
+            }
+    };
     if (s.reproject) acc.fill_gbuffer(cam, world);
 
     std::vector<unsigned char> rgb(width * height * 3, 0);      // displayed average
@@ -766,15 +954,27 @@ int main(int argc, char** argv) {
     if (s.mode == render_mode::openmp) active_threads = omp_get_max_threads();
     #endif
 
+    // --mode gpu: how long one band of rows may take on the GPU (see gpu_pass). With a window:
+    // about one refresh of the window; without a window there is nothing to service, so the
+    // whole image is started at once.
+    const double band_seconds = s.gpu_band_ms >= 0 ? s.gpu_band_ms / 1000.0
+                                                   : (s.window ? 1.0 / s.refresh_hz : 0.0);
+
     std::clog << width << "x" << height
             << ", depth " << s.depth
-            << ", " << render_mode_name(s.mode);
-    if (s.mode == render_mode::openmp) {
-        const char* omp_schedule = env_value("OMP_SCHEDULE");
-        std::clog << " (" << (omp_schedule ? omp_schedule : "dynamic,1") << ")";
+            << ", " << (s.gpu ? "gpu" : render_mode_name(s.mode));
+    if (s.gpu) {
+        std::clog << " (" << gpu_backend_name() << ", ";
+        if (band_seconds > 0) std::clog << "bands of rows of about " << band_seconds * 1000 << " ms)";
+        else                  std::clog << "the whole image per kernel start)";
+    } else {
+        if (s.mode == render_mode::openmp) {
+            const char* omp_schedule = env_value("OMP_SCHEDULE");
+            std::clog << " (" << (omp_schedule ? omp_schedule : "dynamic,1") << ")";
+        }
+        std::clog << ", " << active_threads << " thread(s)";
     }
-    std::clog << ", " << active_threads << " thread(s), up to "
-            << s.max_spp << " spp";
+    std::clog << ", up to " << s.max_spp << " spp";
     if (s.clamp > 0) std::clog << ", clamp " << s.clamp;
     if (s.reproject) {
         std::clog << ", reprojection (keep quadrant if motion <= " << s.keep_motion << " px";
@@ -793,14 +993,35 @@ int main(int argc, char** argv) {
     auto refresh_window = [&]() {
         bool done = samples >= s.max_spp;
         char title[200];
-        std::snprintf(title, sizeof(title), "%s%d spp  (%.1f s)%s%s%s",
+        std::snprintf(title, sizeof(title), "%s%d spp  (%.1f s)%s%s%s%s",
                       show_motion ? "[motion vectors]  " : "", samples,
                       done ? done_seconds : seconds_since_reset(),
                       s.reproject ? (std::string("  kept ") +
                                      std::to_string(acc.quadrants_kept()) + "/4").c_str() : "",
-                      s.clamp > 0 ? "  [clamp]" : "", done ? "  [done]" : "");
+                      s.clamp > 0 ? "  [clamp]" : "", s.gpu ? "  [GPU]" : "",
+                      done ? "  [done]" : "");
         view.set_title(title);
         view.show(show_motion ? motion_rgb.data() : displayed_rgb().data());
+    };
+
+    // --mode gpu: the state of the GPU passes.
+    int                 gpu_sample = 0;            // number of the next sample (= passes started)
+    int                 band_rows  = 4 * gpu_group_h;   // first band: 32 rows, then adapted
+    std::vector<float4> gpu_samples;               // the samples of the last band
+    gpu_pass_times      gpu_times;
+    int                 exit_code = 0;
+
+    // --mode gpu: one pass for the current camera (see gpu_pass); max_spp as in render_pass.
+    auto run_gpu_pass = [&](int max_spp, const std::function<bool()>& service_window) {
+        std::string error;
+        gpu_exporter::camera_params(cam, gpu_camera);      // the camera of this pass
+        pass_result r = gpu.set_camera(gpu_camera, error)
+            ? gpu_pass(gpu, gpu_sample, acc, rgb, gpu_samples, max_spp, s.clamp, band_seconds,
+                       gpu_group_h, band_rows, service_window, gpu_times, error)
+            : pass_result::failed;
+        if (r == pass_result::failed) std::cerr << "ERROR: GPU (" << gpu_backend_name() << "): " << error << "\n";
+        gpu_sample++;   // also after a stopped pass: its bands were added, the next pass needs new numbers
+        return r;
     };
 
     since_reset = std::chrono::steady_clock::now();   // don't count scene building / window setup
@@ -839,9 +1060,16 @@ int main(int argc, char** argv) {
                 refresh_window();
                 return false;
             };
-            if (render_pass(cam, world, acc, rgb, rgb_mutex, s.max_spp, s.clamp,
-                            s.mode == render_mode::openmp, service_window))
+            if (s.gpu) {
+                // --mode gpu: the same pass, with the samples from the GPU; the window is
+                // serviced between the bands of rows.
+                const pass_result r = run_gpu_pass(s.max_spp, service_window);
+                if (r == pass_result::failed) { exit_code = 3; break; }
+                if (r == pass_result::stopped) continue;
+            } else if (render_pass(cam, world, acc, rgb, rgb_mutex, s.max_spp, s.clamp,
+                                   s.mode == render_mode::openmp, service_window)) {
                 continue;
+            }
         }
 
         if (samples < s.max_spp) {
@@ -860,6 +1088,14 @@ int main(int argc, char** argv) {
             refresh_window();
         } else if (samples >= s.max_spp) {
             std::clog << "Reached " << samples << " spp in " << done_seconds << " s\n";
+            if (s.gpu && gpu_times.passes > 0) {
+                std::clog << "GPU: " << gpu_times.passes << " passes, per pass "
+                          << 1000 * gpu_times.kernels / gpu_times.passes << " ms on the GPU and "
+                          << 1000 * gpu_times.host / gpu_times.passes
+                          << " ms on the host (copy back, add, convert)\n";
+                if (gpu_times.bad > 0)
+                    std::clog << "WARNING: " << gpu_times.bad << " GPU samples were NaN or infinite\n";
+            }
             save_image(rgb, "accumulated");
 
             if (s.move_test != 0) {
@@ -880,12 +1116,20 @@ int main(int argc, char** argv) {
                 // Convergence after the move: every pass adds one sample to EVERY pixel (also
                 // to pixels that already had max_spp), so all variants get the same new work.
                 for (int pass = 1; pass <= s.after_spp; pass++) {
-                    for (int j = 0; j < height; j++)
-                        for (int i = 0; i < width; i++) {
-                            int k = j * width + i;
-                            acc.sum[k]   += clamp_sample(cam.sample_pixel(i, j, world), s.clamp);
-                            acc.count[k] += 1;
+                    if (s.gpu) {
+                        // The same on the GPU: no max_spp limit, no window to service.
+                        if (run_gpu_pass(std::numeric_limits<int>::max(), nullptr) != pass_result::finished) {
+                            exit_code = 3;
+                            break;
                         }
+                    } else {
+                        for (int j = 0; j < height; j++)
+                            for (int i = 0; i < width; i++) {
+                                int k = j * width + i;
+                                acc.sum[k]   += clamp_sample(cam.sample_pixel(i, j, world), s.clamp);
+                                acc.count[k] += 1;
+                            }
+                    }
                     if ((pass & (pass - 1)) == 0 || pass == s.after_spp) {
                         acc.to_bytes(rgb);
                         char prefix[64];
@@ -899,5 +1143,5 @@ int main(int argc, char** argv) {
     }
 
     view.close();
-    return 0;
+    return exit_code;
 }

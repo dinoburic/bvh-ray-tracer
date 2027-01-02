@@ -70,7 +70,7 @@ class gpu_exporter {
         for (size_t i = 0; i < world.objects.size(); i++)
             out.params.roots[i] = add_object(world.objects[i].get());
 
-        export_camera(cam);
+        camera_params(cam, out.params);
         export_lighting(L);
         out.params.seed = int(seed);
 
@@ -134,6 +134,23 @@ class gpu_exporter {
     // camera::primary_hit and the GPU kernel primary_hits (used by the geometry check).
     static ray center_ray(const camera& cam, int i, int j) {
         return ray(cam.center, cam.pixel00_loc + i * cam.pixel_delta_u + j * cam.pixel_delta_v - cam.center);
+    }
+
+    // The camera part of the parameters, from a camera after prepare(): the ray of pixel (i, j)
+    // starts at `center` (or on the defocus disk) and goes through
+    // pixel00 + (i + dx) * delta_u + (j + dy) * delta_v. export_scene uses it, and the
+    // interactive program after every camera move (the rest of the parameters stays the same).
+    static void camera_params(const camera& cam, gpu_params& P) {
+        P.center    = f4(cam.center);
+        P.pixel00   = f4(cam.pixel00_loc);
+        P.delta_u   = f4(cam.pixel_delta_u);
+        P.delta_v   = f4(cam.pixel_delta_v);
+        P.defocus_u = f4(cam.defocus_disk_u);
+        P.defocus_v = f4(cam.defocus_disk_v);
+        P.use_defocus = cam.defocus_angle > 0 ? 1 : 0;
+        P.width     = cam.image_width;
+        P.height    = cam.image_height;
+        P.max_depth = cam.max_depth;
     }
 
   private:
@@ -401,22 +418,6 @@ class gpu_exporter {
         S->textures.push_back(g);
         texture_index[t] = index;
         return index;
-    }
-
-    // Camera after prepare(): the ray of pixel (i, j) starts at `center` (or on the defocus
-    // disk) and goes through pixel00 + (i + dx) * delta_u + (j + dy) * delta_v.
-    void export_camera(const camera& cam) {
-        gpu_params& P = S->params;
-        P.center    = f4(cam.center);
-        P.pixel00   = f4(cam.pixel00_loc);
-        P.delta_u   = f4(cam.pixel_delta_u);
-        P.delta_v   = f4(cam.pixel_delta_v);
-        P.defocus_u = f4(cam.defocus_disk_u);
-        P.defocus_v = f4(cam.defocus_disk_v);
-        P.use_defocus = cam.defocus_angle > 0 ? 1 : 0;
-        P.width     = cam.image_width;
-        P.height    = cam.image_height;
-        P.max_depth = cam.max_depth;
     }
 
     void export_lighting(const scene_lighting& L) {
