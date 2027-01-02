@@ -28,7 +28,10 @@ abstract: |
   napravili naivnu GPU verziju statične slike u OpenCL-u: isti path tracer i isti BVH, scena
   prepisana u ravne nizove i jedna nit po pikselu. Geometrija se s CPU verzijom slaže u
   99,999% piksela, a statistička provjera pokazuje da GPU slika konvergira ka istoj slici.
-  GPU je 13,2× brži od jedne niti i 2,34× brži od 10 CPU niti. U izvještaju opisujemo kako je
+  GPU je 13,2× brži od jedne niti i 2,34× brži od 10 CPU niti. Isti kernel koristi i novi GPU
+  način interaktivnog pregleda, u kojem se uzorci računaju u trakama redova, da bi prozor
+  reagovao tokom prolaza. Prolaz je u prozoru 2,1–2,2 puta brži nego s 10 CPU niti, a
+  pomjeranje kamere oko 12 puta brže, jer i G-buffer za reprojekciju računa GPU. U izvještaju opisujemo kako je
   sve to urađeno, od stanja nakon finalnog izvještaja do sada: scenu, renderer, walkthrough,
   paralelizaciju, GPU verziju, provjere i mjerenja.
 
@@ -223,7 +226,7 @@ U prozoru (960×540, adaptivna gustina piksela) filmska tura je s punom geometri
 
 # Naivna GPU verzija (OpenCL)
 
-Prvi korak GPU faze je renderovanje statične slike scena 11 i 12 na grafičkoj kartici (`raytracer --mode gpu`). Verzija je namjerno naivna: GPU izvršava isti algoritam kao CPU, nad istim binarnim BVH-om, bez GPU optimizacija. Jedna nit računa jedan piksel, jedno pokretanje kernela daje jedan uzorak po pikselu, a cijeli path tracer je jedan kernel (*megakernel*). Tako dobijamo polaznu tačku za poređenje i provjeru da GPU računa istu sliku kao CPU. Izabrali smo OpenCL [13], jer radi na Apple M5 i na grafikama drugih proizvođača (Intel, AMD, NVIDIA). Kolega na svojoj grani radi CUDA verziju nad istim strukturama podataka. Rad je na grani `feature/gpu-opencl`: 3109 linija u `src/gpu` (od toga 1734 linije kernela), tri Python alata (466 linija) i 212 novih linija u postojećim fajlovima, uglavnom u `main.cc` i CMake-u.
+Prvi korak GPU faze je renderovanje statične slike scena 11 i 12 na grafičkoj kartici (`raytracer --mode gpu`). Verzija je namjerno naivna: GPU izvršava isti algoritam kao CPU, nad istim binarnim BVH-om, bez GPU optimizacija. Jedna nit računa jedan piksel, jedno pokretanje kernela daje jedan uzorak po pikselu, a cijeli path tracer je jedan kernel (*megakernel*). Tako dobijamo polaznu tačku za poređenje i provjeru da GPU računa istu sliku kao CPU. Izabrali smo OpenCL [13], jer radi na Apple M5 i na grafikama drugih proizvođača (Intel, AMD, NVIDIA). Kolega na svojoj grani radi CUDA verziju nad istim strukturama podataka. Isti kernel smo zatim iskoristili i za interaktivni pregled (odjeljak 7.6). Rad je urađen na grani `feature/gpu-opencl`: 3339 linija u `src/gpu` (od toga 1734 linije kernela), četiri Python alata (642 linije) i 499 novih linija u postojećim fajlovima, uglavnom u `interactive.cc`, `main.cc` i CMake-u.
 
 ## Od objekata do ravnih nizova
 
@@ -237,7 +240,7 @@ Na CPU-u je scena stablo C++ objekata povezanih pokazivačima (`shared_ptr`), s 
 
 Strukture su opisane u jednom zaglavlju (`gpu_types.h`), koje prevode i C++ i OpenCL kompajler. Na obje strane vrijede ista pravila: vektori `float4` (16 B) prvo, skalari poslije, sve u `float`, jer Apple GPU nema `double` (a na drugim GPU-ovima je višestruko sporiji). Pri pokretanju poseban kernel vrati 17 veličina i pomaka struktura, a program staje ako se razlikuju od onih koje vidi C++. Host prije slanja provjerava i da svaki indeks u nizovima pokazuje unutar svog niza (`check_indices`), jer GPU granice nizova ne provjerava. Scena 11 daje 888.810 čvorova BVH-a, 706.562 primitiva, 7437 materijala, 2329 tekstura i 6766 komada neonskih cijevi, ukupno 163 MB. Izvoz traje oko 0,1 s.
 
-GPU dio (`opencl_render.cc`) vidi samo te nizove (`gpu_scene.h`), a nijednu klasu CPU renderera. Razlog je praktičan: CPU kod je *header-only* i smije se prevesti samo u jednom fajlu. Tako CUDA verzija može biti jedan `.cu` fajl koji implementira iste tri funkcije (`gpu_render`, `gpu_primary_hits`, `gpu_backend_name`), a izvoz scene, provjere i `main.cc` ostaju zajednički.
+GPU dio (`opencl_render.cc`) vidi samo te nizove (`gpu_scene.h`), a nijednu klasu CPU renderera. Razlog je praktičan: CPU kod je *header-only* i smije se prevesti samo u jednom fajlu. Tako CUDA verzija može biti jedan `.cu` fajl koji implementira iste tri funkcije (`gpu_render`, `gpu_primary_hits`, `gpu_backend_name`) i klasu `gpu_sampler` za interaktivni pregled (odjeljak 7.6), a izvoz scene, provjere, `main.cc` i `interactive.cc` ostaju zajednički.
 
 ## Kernel
 
@@ -270,6 +273,8 @@ Ostaju rijetke razlike koje uvijek pokriju tačno jedan blok od 8×4 piksela, tj
 | s ograničenjem, bez optimizacija prevodioca | 6 | 5 od 5 | – |
 
 : Ponovljivost GPU slike: scena 11, 320×180, 16 uzoraka; svako pokretanje je poseban proces, a slike se porede bit po bit (`compare_images.py --exact`).
+
+U interaktivnom GPU načinu (odjeljak 7.6) svako pokretanje kernela upisuje jedan uzorak u nuliran bafer, pa se vidi kako takav blok izgleda. Od sedam blokova koje smo vidjeli u 25 pokretanja programa `interactive` i `raytracer` (640×360, 4–8 uzoraka), pet je u jednom uzorku izgubilo plavu (z) komponentu, a dva crvenu i zelenu (x, y). Ostale komponente su bile tačne. To liči na izgubljenu polovinu (8 B) 16-bajtnog upisa u bafer jedne grupe od 32 niti. Slaže se sa zaključkom da je problem u generisanom kodu, ali ni to nismo dokazali.
 
 ## Provjera ispravnosti
 
@@ -344,9 +349,35 @@ U najbržoj seriji GPU vrijeme se dijeli ovako: izvoz scene 0,10 s, priprema GPU
 
 Brže implementacije zato dijele path tracer na manje kernele po fazama (*wavefront*) i grupišu zrake koje trebaju isti materijal [15]. Ovu verziju smo namjerno ostavili bez toga, kao tačnu i jednostavnu polaznu tačku.
 
+## Interaktivni pregled na GPU-u
+
+Interaktivni pregled (`interactive`) iz ranijih faza u svakom prolazu renderuje jedan uzorak po pikselu i dodaje ga u bafer, pa se slika pojavi odmah i postepeno čisti. Kad se kamera pomjeri, akumulirana slika se reprojektuje u novi pogled. Na sceni 11 jedan prolaz s 10 CPU niti traje 0,60 s pri 640×360 i 3,11 s pri 1470×826 (Tabela 9), pa se slika preko cijelog ekrana čisti sporo. Zato smo dodali GPU način (`interactive --scene 11 --mode gpu`). GPU računa samo uzorke, a bafer akumulacije, reprojekcija, obrada slike i kontrole ostaju isti kao u CPU načinima.
+
+GPU dio je za to dobio klasu `gpu_sampler` (`gpu_render.h`, OpenCL u `opencl_render.cc`) sa četiri operacije. `open` jednom izveze scenu i kopira je na GPU, isto kao za statičnu sliku. `set_camera` na početku svakog prolaza upiše dio parametara koji opisuje kameru (`gpu_exporter::camera_params`). `trace_rows` računa jedan novi uzorak za zadane redove slike, istim kernelom `render_samples` kao za statičnu sliku, a `primary_hits` vraća prvi pogodak kroz centar svakog piksela. Redni broj uzorka raste sa svakim prolazom, pa svaki prolaz dobija nove slučajne brojeve.
+
+**Trake redova.** Kernel koji je pokrenut ne može se zaustaviti, a jedan uzorak slike 1470×826 traje oko 1,2 s. Da bi prozor za to vrijeme reagovao, prolaz se pokreće u trakama redova. OpenCL to omogućava pomakom mreže (*global work offset*): niti trake dobijaju iste koordinate piksela kao da je pokrenuta cijela slika, pa i iste slučajne brojeve. Traka traje oko jednog osvježavanja prozora (33 ms pri 30 Hz). Program nakon svake trake podesi visinu sljedeće, na najbliži višekratnik visine work-grupe (8 redova). Host svaku traku čim stigne doda u bafer, kao što CPU dodaje red, pa se slika puni odozgo nadolje. Između dvije trake glavna nit opslužuje prozor, a pomjeranje kamere zaustavi prolaz na kraju trake. Bez prozora se cijela slika pokreće odjednom.
+
+**G-buffer na GPU-u.** Reprojekcija treba prvi pogodak kroz centar svakog piksela u novom pogledu (G-buffer). U interaktivnom pregledu ga računa jedna CPU nit, što pri 1470×826 traje duže od cijelog GPU prolaza. U GPU načinu G-buffer računa kernel `primary_hits` iz provjere geometrije (odjeljak 7.4). Host od udaljenosti `t` računa tačku pogotka na istoj zraci kao CPU funkcija `camera::primary_hit`.
+
+Mjerili smo skriptom `tools/benchmark_interactive_gpu.py`, s pauzom od 20 s prije svakog pokretanja, i uzeli medijan tri pokretanja (Tabela 9). Vrijeme prolaza je vrijeme do 10 uzoraka po pikselu (pri 1470×826 do 3) podijeljeno brojem uzoraka, zajedno s dodavanjem u bafer i obradom slike. Reprojekcija je jedno pomjeranje kamere za 10°.
+
+| | 640×360 | 1470×826 |
+|---|---:|---:|
+| prolaz, CPU (OpenMP, 10 niti) | 0,60 s | 3,11 s |
+| prolaz, GPU, cijela slika odjednom | 0,25 s (2,42×) | 1,22 s (2,55×) |
+| prolaz, GPU u trakama od 33 ms | 0,28 s (2,10×) | 1,43 s (2,18×) |
+| reprojekcija, G-buffer na CPU-u | 289 ms | 1338 ms |
+| reprojekcija, G-buffer na GPU-u | 24 ms (12,2×) | 114 ms (11,7×) |
+
+: Interaktivni pregled scene 11 na CPU-u i GPU-u: vrijeme jednog prolaza (jedan uzorak po pikselu) i jedne reprojekcije, s ubrzanjem prema CPU-u u zagradi.
+
+GPU je i ovdje oko 2,4–2,6 puta brži od 10 CPU niti, kao kod statične slike. Trake koštaju 15–17%: traka ima manje niti nego što GPU može istovremeno držati u radu, a na kraju svake trake GPU čeka najsporije niti. To je cijena prozora koji reaguje tokom prolaza. G-buffer na GPU-u skratio je reprojekciju oko 12 puta, pa pomjeranje kamere pri 1470×826 traje 114 ms umjesto 1,34 s.
+
+**Provjere.** Slika iz traka je bit po bit ista kao slika iz jednog pokretanja kernela. Od 8 pokretanja pri 640×360 i 4 uzorka, 6 je dalo istu sliku, a dva su imala po jedan poznati blok 8×4 (odjeljak 7.3). Reprojekcija s G-bufferom s GPU-a daje iste pomake po kvadrantima kao s CPU-a, a motion vektori se razlikuju u 2 od 230.400 piksela. CPU načini programa `interactive` daju bit po bit iste sekvencijalne slike kao prije izmjene (scene 10 i 11, zajedno s reprojekcijom), a i statična GPU slika je ostala ista.
+
 # Korištenje AI alata
 
-Kod ove faze, mjerenja i ovaj izvještaj napravljeni su uz pomoć AI asistenta Claude (Claude Code, Anthropic). Tim je zadavao zahtjeve i smjer: kakva scena, šta treba popraviti (npr. prejak odsjaj sunca), da se doda kretanje i da geometrija pri kretanju bude u punoj rezoluciji. Za GPU verziju tim je tražio da prvo dobije plan, da implementacija bude naivna i u OpenCL-u (CUDA verziju radi kolega) i da se svaka GPU funkcija može uporediti sa svojim CPU parom. Tim je ocjenjivao slike i birao između varijanti. Asistent je pisao kod, pokretao mjerenja i provjere determinizma i predlagao tehnička rješenja. Sva mjerenja u izvještaju su stvarno izvršena na Apple M5 i nijedan broj nije procijenjen.
+Kod ove faze, mjerenja i ovaj izvještaj napravljeni su uz pomoć AI asistenta Claude (Claude Code, Anthropic). Tim je zadavao zahtjeve i smjer: kakva scena, šta treba popraviti (npr. prejak odsjaj sunca), da se doda kretanje i da geometrija pri kretanju bude u punoj rezoluciji. Za GPU verziju tim je tražio da prvo dobije plan, da implementacija bude naivna i u OpenCL-u (CUDA verziju radi kolega) i da se svaka GPU funkcija može uporediti sa svojim CPU parom. Zatim je tražio i GPU način interaktivnog pregleda. Tim je ocjenjivao slike i birao između varijanti. Asistent je pisao kod, pokretao mjerenja i provjere determinizma i predlagao tehnička rješenja. Sva mjerenja u izvještaju su stvarno izvršena na Apple M5 i nijedan broj nije procijenjen.
 
 # Zaključak i naredni koraci
 
@@ -354,10 +385,10 @@ Od stanja nakon finalnog izvještaja projekat je dobio scenu reda veličine mili
 
 Mjerenja walkthrough-a pokazuju zašto je GPU sljedeći korak. Čak i s 10 niti frejm pri kretanju traje oko 240 ms, a path tracing čini 68% tog vremena. Za 1920×1080 pri 30 fps trebalo bi 16 puta više piksela za 5 puta kraće vrijeme, tj. oko 80 puta brži path tracing. To je moguće samo na grafičkoj kartici, gdje svaki piksel može biti jedna nit, jer su uzorci međusobno nezavisni.
 
-Naivna OpenCL verzija pokazuje da prenos radi. GPU računa istu sliku kao CPU: geometrija se slaže u 99,999% piksela, a statistička provjera je u granicama šuma. Bit po bit ista pri svakom pokretanju GPU slika nije, zbog greške koju pripisujemo Appleovom OpenCL prevodiocu. S hladnim čipom GPU je 13,2× brži od jedne niti i 2,34× brži od 10 CPU niti. To je daleko od potrebnih 80 puta, ali ovo je polazna tačka bez ijedne GPU optimizacije, na integrisanom GPU-u laptopa bez ventilatora.
+Naivna OpenCL verzija pokazuje da prenos radi. GPU računa istu sliku kao CPU: geometrija se slaže u 99,999% piksela, a statistička provjera je u granicama šuma. Bit po bit ista pri svakom pokretanju GPU slika nije, zbog greške koju pripisujemo Appleovom OpenCL prevodiocu. S hladnim čipom GPU je 13,2× brži od jedne niti i 2,34× brži od 10 CPU niti. To je daleko od potrebnih 80 puta, ali ovo je polazna tačka bez ijedne GPU optimizacije, na integrisanom GPU-u laptopa bez ventilatora. Isti kernel već radi i u interaktivnom pregledu (odjeljak 7.6). Tamo je prolaz u prozoru 2,1–2,2 puta brži nego na CPU-u, a G-buffer na GPU-u skratio je pomjeranje kamere pri 1470×826 s 1,34 s na 0,11 s.
 
 Naredni koraci su:
 
-1. walkthrough na GPU-u, gdje se pored path tracinga prirodno prenose i G-buffer, reprojekcija, denoiser i razvlačenje, jer rade piksel po piksel. `walkthrough --bench` daje ponovljivo mjerenje istog leta, pa će se CPU i GPU verzija moći direktno uporediti;
+1. walkthrough na GPU-u, po uzoru na interaktivni pregled (odjeljak 7.6), gdje se pored path tracinga prirodno prenose i G-buffer, reprojekcija, denoiser i razvlačenje, jer rade piksel po piksel. `walkthrough --bench` daje ponovljivo mjerenje istog leta, pa će se CPU i GPU verzija moći direktno uporediti;
 2. optimizacije koje naivna verzija namjerno nema, prije svega podjela path tracera na faze i grupisanje zraka po materijalu [15];
 3. poređenje s CUDA verzijom kolege, koja koristi iste strukture, isti izvoz scene i iste provjere. Ona će pokazati i da li je nedeterminizam OpenCL verzije zaista greška platforme.
